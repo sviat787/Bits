@@ -1,5 +1,1 @@
-aiogram==3.13.1
 aiohttp
-aiosqlite
-pydantic==2.10.6
-pydantic-core==2.27.2
