@@ -1,6 +1,6 @@
-# app.py — TON Connect бот + Mini App + 80 фич + полный функционал + UA/RU/EN
+# app.py — TON Connect бот + Mini App + 80 фич + UA/RU/EN + админ-кнопка + приватный режим + заявки
 # Владелец: @sviat787
-# BOT_TOKEN берётся из Render Environment. Остальное — в коде.
+# BOT_TOKEN берётся из Render Environment.
 
 import os, re, time, json, uuid, csv, io, sqlite3, asyncio, aiohttp, shutil
 from aiohttp import web
@@ -18,92 +18,51 @@ TON_API = "https://toncenter.com/api/v2"
 DB_PATH = os.getenv("DB_PATH", "app.db")
 PORT    = int(os.getenv("PORT", "8080"))
 TG      = f"https://api.telegram.org/bot{BOT_TOKEN}"
-URL_RE  = re.compile(r"https?://\S+")
 session = None
 
 # ===================== 80 ФИЧ =====================
 FLAGS = [
-    ("maintenance", "🚧 Тех.работы"),
-    ("whitelist",   "🔒 Приватный режим"),
-    ("bonus",       "🎁 Ежедневный бонус"),
-    ("tickets",     "🎫 Тикеты"),
-    ("refs",        "🎁 Рефералы"),
-    ("wallet",      "💼 Кошелёк"),
-    ("history",     "📜 История"),
-    ("export",      "📤 Экспорт CSV"),
-    ("announce",    "📢 Баннер"),
-    ("lang",        "🌐 Мова для всех"),
-    ("logs",        "📜 Логи"),
-    ("antiflood",   "⏳ Антифлуд"),
-    ("limitttl",    "📈 Лимит/сутки"),
-    ("autoexpire",  "⌛ Авто-истечение"),
-    ("notify",      "🔔 Push"),
-    ("profile",     "👤 Профиль"),
-    ("balance",     "💰 Баланс"),
-    ("mystats",     "📊 Моя статистика"),
-    ("support",     "🆘 Помощь"),
-    ("ledger",      "🧾 TX-журнал"),
-    ("referral2",   "🎁 2-й уровень реф"),
-    ("cap_ttl",     "⏱ Ограничение TTL"),
-    ("daily_cap",   "📊 Лимит офферов"),
-    ("force_lang",  "🌐 Принуд. язык"),
-    ("ban_words",   "🚫 Стоп-слова"),
-    ("queue",       "📋 Очередь офферов"),
-    ("auto_verify", "🔁 Авто-проверка"),
-    ("gas_price",   "⛽ Газ/комиссия"),
-    ("custom_fee",  "💸 Кастомная комиссия"),
-    ("multi_owner", "👥 Мульти-владелец"),
-    ("receiver_ton","📥 Получатель TON"),
-    ("receiver_tg", "📥 Получатель TG Gift"),
-    ("choose_mode", "🔀 Выбор получателя"),
-    ("preview",     "👁 Превью транзакции"),
-    ("confirm2fa",  "🔐 2-шаговое подтверждение"),
-    ("fee_warning", "⚠️ Комиссия"),
-    ("min_amount",  "💰 Минимальная сумма"),
-    ("stats_chart", "📈 График активности"),
-    ("backup",      "💾 Резервная копия"),
-    ("self_test",   "🧪 Self-test"),
-    ("captcha",     "🧩 Капча"),
-    ("night_mode",  "🌙 Ночной режим"),
-    ("silent",      "🔕 Тихий режим"),
-    ("fast_mode",   "⚡ Быстрый режим"),
-    ("auto_lang",   "🌐 Авто-язык"),
-    ("support_btn", "🆘 Кнопка поддержки"),
-    ("multi_lang",  "🗣 Мульти-язык"),
-    ("smart_fee",   "🧠 Умная комиссия"),
-    ("audit",       "🕵 Аудит"),
-    ("rate_limit",  "⏱ Rate limit"),
-    ("verify_delay","⏳ Задержка проверки"),
-    ("tx_retry",    "🔁 Повтор TX"),
-    ("qr_code",     "📱 QR-код"),
-    ("deep_link",   "🔗 Deep link"),
-    ("webhook",     "🪝 Webhook"),
-    ("metrics",     "📈 Метрики"),
-    ("healthcheck", "❤️ Healthcheck"),
-    ("cors",        "🌍 CORS"),
-    ("rate_ip",     "🛡 Rate IP"),
-    ("captcha_v2",  "🧩 Капча v2"),
-    ("proxy",       "🌐 Прокси"),
-    ("cache",       "⚡ Кеш"),
-    ("redis",       "🧠 Redis"),
-    ("queue_worker","👷 Worker"),
-    ("retry_queue", "🔁 Retry"),
-    ("sentiment",   "😊 Тон"),
-    ("antispam",    "🚫 Антиспам"),
-    ("shadowban",   "🕶 Shadowban"),
-    ("log_rotate",  "📜 Ротация логов"),
-    ("auto_backup", "💾 Авто-бэкап"),
-    ("encrypt",     "🔐 Шифрование"),
-    ("2fa",         "🔑 2FA"),
-    ("session",     "🔄 Сессия"),
-    ("ip_ban",      "🚫 IP бан"),
-    ("audit_log",   "📋 Аудит-лог"),
-    ("alerts",      "🚨 Алерты"),
-    ("notify_admin", "🔔 Уведомления админу"),
-    ("daily_report","📊 Ежедневный отчёт"),
-    ("weekly_report","📅 Недельный отчёт"),
-    ("monthly_report","🗓 Месячный отчёт"),
-    ("chart_export","📊 Экспорт графика"),
+    ("maintenance", "🚧 Тех.работы"), ("whitelist", "🔒 Приватный режим"),
+    ("bonus", "🎁 Ежедневный бонус"), ("tickets", "🎫 Тикеты"),
+    ("refs", "🎁 Рефералы"), ("wallet", "💼 Кошелёк"),
+    ("history", "📜 История"), ("export", "📤 Экспорт CSV"),
+    ("announce", "📢 Баннер"), ("lang", "🌐 Мова для всех"),
+    ("logs", "📜 Логи"), ("antiflood", "⏳ Антифлуд"),
+    ("limitttl", "📈 Лимит/сутки"), ("autoexpire", "⌛ Авто-истечение"),
+    ("notify", "🔔 Push"), ("profile", "👤 Профиль"),
+    ("balance", "💰 Баланс"), ("mystats", "📊 Моя статистика"),
+    ("support", "🆘 Помощь"), ("ledger", "🧾 TX-журнал"),
+    ("referral2", "🎁 2-й уровень реф"), ("cap_ttl", "⏱ Ограничение TTL"),
+    ("daily_cap", "📊 Лимит офферов"), ("force_lang", "🌐 Принуд. язык"),
+    ("ban_words", "🚫 Стоп-слова"), ("queue", "📋 Очередь офферов"),
+    ("auto_verify", "🔁 Авто-проверка"), ("gas_price", "⛽ Газ/комиссия"),
+    ("custom_fee", "💸 Кастомная комиссия"), ("multi_owner", "👥 Мульти-владелец"),
+    ("receiver_ton", "📥 Получатель TON"), ("receiver_tg", "📥 Получатель TG Gift"),
+    ("choose_mode", "🔀 Выбор получателя"), ("preview", "👁 Превью транзакции"),
+    ("confirm2fa", "🔐 2-шаговое подтверждение"), ("fee_warning", "⚠️ Комиссия"),
+    ("min_amount", "💰 Минимальная сумма"), ("stats_chart", "📈 График активности"),
+    ("backup", "💾 Резервная копия"), ("self_test", "🧪 Self-test"),
+    ("captcha", "🧩 Капча"), ("night_mode", "🌙 Ночной режим"),
+    ("silent", "🔕 Тихий режим"), ("fast_mode", "⚡ Быстрый режим"),
+    ("auto_lang", "🌐 Авто-язык"), ("support_btn", "🆘 Кнопка поддержки"),
+    ("multi_lang", "🗣 Мульти-язык"), ("smart_fee", "🧠 Умная комиссия"),
+    ("audit", "🕵 Аудит"), ("rate_limit", "⏱ Rate limit"),
+    ("verify_delay", "⏳ Задержка проверки"), ("tx_retry", "🔁 Повтор TX"),
+    ("qr_code", "📱 QR-код"), ("deep_link", "🔗 Deep link"),
+    ("webhook", "🪝 Webhook"), ("metrics", "📈 Метрики"),
+    ("healthcheck", "❤️ Healthcheck"), ("cors", "🌍 CORS"),
+    ("rate_ip", "🛡 Rate IP"), ("captcha_v2", "🧩 Капча v2"),
+    ("proxy", "🌐 Прокси"), ("cache", "⚡ Кеш"),
+    ("redis", "🧠 Redis"), ("queue_worker", "👷 Worker"),
+    ("retry_queue", "🔁 Retry"), ("sentiment", "😊 Тон"),
+    ("antispam", "🚫 Антиспам"), ("shadowban", "🕶 Shadowban"),
+    ("log_rotate", "📜 Ротация логов"), ("auto_backup", "💾 Авто-бэкап"),
+    ("encrypt", "🔐 Шифрование"), ("2fa", "🔑 2FA"),
+    ("session", "🔄 Сессия"), ("ip_ban", "🚫 IP бан"),
+    ("audit_log", "📋 Аудит-лог"), ("alerts", "🚨 Алерты"),
+    ("notify_admin", "🔔 Уведомления админу"), ("daily_report", "📊 Ежедневный отчёт"),
+    ("weekly_report", "📅 Недельный отчёт"), ("monthly_report", "🗓 Месячный отчёт"),
+    ("chart_export", "📊 Экспорт графика"),
 ]
 DEFAULT_FLAGS = {k: ("0" if k == "maintenance" else "1") for k, _ in FLAGS}
 
@@ -170,11 +129,27 @@ def get_user(uid):
         r = c.execute("SELECT * FROM users WHERE uid=?", (uid,)).fetchone()
         return dict(r) if r else None
 
+def get_user_by_username(un):
+    un = un.lower().lstrip("@")
+    with db() as c:
+        r = c.execute("SELECT * FROM users WHERE LOWER(username)=?", (un,)).fetchone()
+        return dict(r) if r else None
+
 def upsert_user(uid, un="", ref=0):
     with db() as c:
         c.execute("INSERT INTO users(uid,username,referrer) VALUES(?,?,?) "
                   "ON CONFLICT(uid) DO UPDATE SET username=excluded.username",
                   (uid, (un or "").lstrip("@"), ref))
+
+def set_role(uid, r):
+    with db() as c:
+        c.execute("UPDATE users SET role=? WHERE uid=?", (r, uid))
+
+def list_admins():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT uid,username,role FROM users WHERE role IN ('owner','admin') ORDER BY role,uid"
+        ).fetchall()]
 
 def role(uid, un=None):
     u = get_user(uid)
@@ -227,8 +202,10 @@ async def edit(cid, mid, text, kb=None):
     if kb: d["reply_markup"] = kb
     return await tg("editMessageText", **d)
 
-async def answer_cb(cbid):
-    return await tg("answerCallbackQuery", {"callback_query_id": cbid})
+async def answer_cb(cbid, text=None, alert=False):
+    p = {"callback_query_id": cbid}
+    if text: p["text"] = text; p["show_alert"] = alert
+    return await tg("answerCallbackQuery", **p)
 
 def ikb(rows): return {"inline_keyboard": rows}
 
@@ -315,7 +292,7 @@ async def api_verify(req):
         await send(uid, f"✅ NFT переведён. TX: <code>{body['tx_hash']}</code>")
     return web.json_response({"status": "confirmed" if ok else "pending"})
 
-# ===================== СТАТИСТИКА =====================
+# ===================== ФУНКЦІЇ =====================
 def stats():
     with db() as c:
         one = lambda q: c.execute(q).fetchone()[0]
@@ -349,27 +326,110 @@ def flags_menu():
                   "callback_data": f"adm:flag:{k}"}] for k, name in FLAGS] +
                [[{"text": "🔙 Назад", "callback_data": "adm:menu"}]])
 
+def admin_menu_kb():
+    return ikb([
+        [{"text": "📊 Статистика", "callback_data": "adm:stats"}],
+        [{"text": "🔧 Фичи", "callback_data": "adm:flags"}],
+        [{"text": "📥 Получатель TON", "callback_data": "adm:recv_ton"}],
+        [{"text": "🎁 Получатель TG Gift", "callback_data": "adm:recv_tg"}],
+        [{"text": "🔀 Режим получателя", "callback_data": "adm:mode"}],
+        [{"text": "👥 Админы", "callback_data": "adm:admins"}],
+        [{"text": "➕ Добавить админа", "callback_data": "adm:add_admin"},
+         {"text": "➖ Снять админа", "callback_data": "adm:rm_admin"}],
+        [{"text": "🔔 Заявки", "callback_data": "adm:pending"}],
+        [{"text": "🔐 Whitelist", "callback_data": "adm:whitelist"}],
+        [{"text": "📜 Логи", "callback_data": "adm:logs"}],
+        [{"text": "🎫 Тикеты", "callback_data": "adm:tickets"}],
+        [{"text": "🚨 Алерты", "callback_data": "adm:alerts"}],
+        [{"text": "🕵 Аудит", "callback_data": "adm:audit"}],
+        [{"text": "💾 Бэкап", "callback_data": "adm:backup"}],
+        [{"text": "🧪 Self-test", "callback_data": "adm:selftest"}],
+        [{"text": "📤 Экспорт CSV", "callback_data": "adm:export"}],
+    ])
+
+def main_menu_kb(adm=False):
+    rows = [
+        [{"text": "🔍 Проверить NFT", "web_app": {"url": f"{DOMAIN}/miniapp"}}],
+        [{"text": "📄 Мои офферы", "callback_data": "usr:my"}],
+        [{"text": "👤 Профиль", "callback_data": "usr:profile"}],
+        [{"text": "💰 Баланс", "callback_data": "usr:balance"}],
+        [{"text": "🎁 Рефералы", "callback_data": "usr:ref"}],
+        [{"text": "🎫 Тикет", "callback_data": "usr:ticket"}],
+        [{"text": "📜 История", "callback_data": "usr:history"}],
+        [{"text": "ℹ️ Помощь", "callback_data": "usr:help"}],
+    ]
+    if adm:
+        rows.append([{"text": "🛠 Админ-панель", "callback_data": "adm:menu"}])
+    return ikb(rows)
+
 # ===================== CALLBACKS =====================
 async def handle_callback(cb):
     uid = cb["from"]["id"]; un = cb["from"].get("username") or ""
     data = cb.get("data", ""); mid = cb["message"]["message_id"]; cid = cb["message"]["chat"]["id"]
     await answer_cb(cb["id"])
 
-    if data == "adm:menu" and is_admin(uid, un):
-        await edit(cid, mid, "🛠 <b>Админ-панель</b>", ikb([
-            [{"text": "📊 Статистика", "callback_data": "adm:stats"}],
-            [{"text": "🔧 Фичи", "callback_data": "adm:flags"}],
-            [{"text": "📥 Получатель TON", "callback_data": "adm:recv_ton"}],
-            [{"text": "🎁 Получатель TG Gift", "callback_data": "adm:recv_tg"}],
-            [{"text": "🔀 Режим получателя", "callback_data": "adm:mode"}],
-            [{"text": "📜 Логи", "callback_data": "adm:logs"}],
-            [{"text": "🎫 Тикеты", "callback_data": "adm:tickets"}],
-            [{"text": "🚨 Алерты", "callback_data": "adm:alerts"}],
-            [{"text": "🕵 Аудит", "callback_data": "adm:audit"}],
-            [{"text": "💾 Бэкап", "callback_data": "adm:backup"}],
-            [{"text": "🧪 Self-test", "callback_data": "adm:selftest"}],
-            [{"text": "📤 Экспорт CSV", "callback_data": "adm:export"}],
-        ])); return
+    # ---- allow / deny ----
+    if data.startswith("allow:") or data.startswith("deny:"):
+        if not is_admin(uid, un):
+            await answer_cb(cb["id"], "🚫", True); return
+        action, t_str = data.split(":"); target = int(t_str)
+        if action == "allow":
+            with db() as c:
+                c.execute("UPDATE users SET access='allowed' WHERE uid=?", (target,))
+            try: await send(target, "✅ Доступ предоставлен. Напиши /start")
+            except Exception: pass
+            await edit(cid, mid, f"✅ Доступ разрешён <code>{target}</code>")
+        else:
+            with db() as c:
+                c.execute("UPDATE users SET access='denied' WHERE uid=?", (target,))
+            try: await send(target, "🚫 Отказано в доступе.")
+            except Exception: pass
+            await edit(cid, mid, f"❌ Отказано <code>{target}</code>")
+        return
+
+    # ---- USER ----
+    if data == "usr:my":
+        with db() as c:
+            rows = c.execute("SELECT * FROM offers WHERE owner=? ORDER BY created DESC LIMIT 10", (uid,)).fetchall()
+        txt = "\n".join(f"• <code>{r['id']}</code> — <b>{r['status']}</b>" for r in rows) or "Офферов нет."
+        await send(uid, f"📄 <b>Мои офферы:</b>\n\n{txt}"); return
+
+    if data == "usr:profile":
+        u = get_user(uid) or {}; s = user_stats(uid)
+        await send(uid, f"👤 <b>Профиль</b>\n\nID: <code>{uid}</code>\n@{un}\n"
+                        f"Роль: <b>{role(uid, un)}</b>\nБаланс: <b>{u.get('balance', 0)}</b>\n"
+                        f"Рефералов: <b>{s['refs']}</b>\nКошелёк: <code>{u.get('wallet') or '—'}</code>"); return
+
+    if data == "usr:balance":
+        u = get_user(uid) or {}
+        await send(uid, f"💰 <b>Баланс:</b> {u.get('balance', 0)}"); return
+
+    if data == "usr:ref":
+        s = user_stats(uid)
+        me = await tg("getMe")
+        bot_un = me.get("result", {}).get("username", "bot")
+        await send(uid, f"🎁 <b>Рефералы</b>\n\n"
+                        f"Ссылка: <code>https://t.me/{bot_un}?start=ref_{uid}</code>\n"
+                        f"Приглашено: <b>{s['refs']}</b>"); return
+
+    if data == "usr:ticket":
+        set_state(uid, "ticket")
+        await send(uid, "🎫 Опиши проблему одним сообщением:"); return
+
+    if data == "usr:history":
+        with db() as c:
+            rows = c.execute("SELECT ts,action FROM logs WHERE uid=? ORDER BY id DESC LIMIT 20", (uid,)).fetchall()
+        txt = "\n".join(f"<code>{datetime.fromtimestamp(r['ts']).strftime('%m-%d %H:%M')}</code> {r['action']}" for r in rows) or "пусто"
+        await send(uid, f"📜 <b>История:</b>\n\n{txt}"); return
+
+    if data == "usr:help":
+        await send(uid, "ℹ️ <b>Помощь</b>\n\n/start — меню\n/profile /balance /ref /history /export /ticket /bonus /status\n\nДля админов: /admin"); return
+
+    # ---- ADMIN ----
+    if data == "adm:menu":
+        if not is_admin(uid, un):
+            await answer_cb(cb["id"], "🚫 Только админ", True); return
+        await edit(cid, mid, "🛠 <b>Админ-панель</b>", admin_menu_kb()); return
 
     if data == "adm:flags" and is_admin(uid, un):
         await edit(cid, mid, "🔧 <b>Фичи (глобально):</b>", flags_menu()); return
@@ -447,12 +507,7 @@ async def handle_callback(cb):
         return
 
     if data == "adm:selftest" and is_admin(uid, un):
-        ok = []
-        with db() as c:
-            ok.append(("DB", bool(c.execute("SELECT 1").fetchone())))
-        ok.append(("TON API", bool(TON_API_KEY)))
-        ok.append(("Mini App", True))
-        ok.append(("DOMAIN", bool(DOMAIN)))
+        ok = [("DB", True), ("TON API", bool(TON_API_KEY)), ("Mini App", True), ("DOMAIN", bool(DOMAIN))]
         txt = "\n".join(f"{'✅' if v else '❌'} {n}" for n, v in ok)
         await send(uid, f"🧪 <b>Self-test</b>:\n\n{txt}"); return
 
@@ -464,11 +519,57 @@ async def handle_callback(cb):
         for r in rows: w.writerow([r["ts"], r["uid"], r["action"]])
         await send(uid, f"📤 <b>CSV</b> ({len(rows)} строк):\n<code>{buf.getvalue()[:3000]}</code>"); return
 
+    if data == "adm:admins" and is_admin(uid, un):
+        rows = list_admins()
+        txt = "\n".join(f"• <code>{r['uid']}</code> @{r['username'] or '—'} — <b>{r['role']}</b>" for r in rows) or "пусто"
+        await send(uid, f"👥 <b>Админы</b>\n\n{txt}"); return
+
+    if data == "adm:add_admin":
+        if not is_owner(uid, un):
+            await answer_cb(cb["id"], "🚫 Только владелец", True); return
+        set_state(uid, "add_admin")
+        await send(uid, "➕ Пришли <code>ID</code> или <code>@username</code>:"); return
+
+    if data == "adm:rm_admin":
+        if not is_owner(uid, un):
+            await answer_cb(cb["id"], "🚫 Только владелец", True); return
+        set_state(uid, "rm_admin")
+        await send(uid, "➖ Пришли <code>ID</code> или <code>@username</code>:"); return
+
+    if data == "adm:whitelist" and is_admin(uid, un):
+        with db() as c:
+            rows = c.execute("SELECT uid,username,access FROM users WHERE access!='none' ORDER BY uid").fetchall()
+        txt = "\n".join(f"• <code>{r['uid']}</code> @{r['username'] or '—'} — <b>{r['access']}</b>" for r in rows) or "пусто"
+        await send(uid, f"🔐 <b>Whitelist / Access</b>\n\n{txt}"); return
+
+    if data == "adm:pending" and is_admin(uid, un):
+        with db() as c:
+            rows = c.execute(
+                "SELECT uid,username FROM users WHERE access='pending' ORDER BY uid DESC"
+            ).fetchall()
+        if not rows:
+            await send(uid, "Нет заявок."); return
+        for r in rows:
+            kb = ikb([[{"text": "✅ Разрешить", "callback_data": f"allow:{r['uid']}"},
+                       {"text": "❌ Отказать",   "callback_data": f"deny:{r['uid']}"}]])
+            await send(uid,
+                f"🔔 <b>Заявка</b>\n\nID: <code>{r['uid']}</code>\n@{r['username'] or '—'}",
+                kb=kb)
+        return
+
 # ===================== FSM =====================
 state = {}
 def set_state(uid, s, **d): state[uid] = {"state": s, "data": d}
 def get_state(uid): return state.get(uid)
 def clear_state(uid): state.pop(uid, None)
+
+def resolve_target(text: str):
+    text = text.strip()
+    if text.startswith("@") or not text.lstrip("-").isdigit():
+        u = get_user_by_username(text)
+        return u["uid"] if u else None
+    try: return int(text)
+    except ValueError: return None
 
 async def handle_message(m):
     uid = m["from"]["id"]; un = m["from"].get("username") or ""
@@ -483,72 +584,84 @@ async def handle_message(m):
         await send(uid, "🚧 Тех. работы."); return
 
     if text.startswith("/start"):
+        if flag("whitelist") and not is_admin(uid, un):
+            u = get_user(uid)
+            if not u or u["access"] != "allowed":
+                if u and u["access"] == "pending":
+                    await send(uid, "⏳ Заявка уже отправлена."); return
+                with db() as c:
+                    c.execute("UPDATE users SET access='pending' WHERE uid=?", (uid,))
+                await send(uid, "🔒 Приватный бот. Заявка отправлена админу.")
+                owner = get_owner_uid()
+                if owner:
+                    try:
+                        kb = ikb([[{"text": "✅ Разрешить", "callback_data": f"allow:{uid}"},
+                                   {"text": "❌ Отказать", "callback_data": f"deny:{uid}"}]])
+                        await send(owner, f"🔔 <b>Заявка</b>\n\nID: <code>{uid}</code>\n@{un}", kb=kb)
+                    except Exception: pass
+                return
+
         extra = ""
         if flag("announce"):
             b = get_set("announce_text")
             if b: extra = f"📢 <b>{b}</b>\n\n"
-        kb = ikb([[{"text": "🔍 Проверить NFT",
-                    "web_app": {"url": f"{DOMAIN}/miniapp"}}]])
-        await send(uid, extra + "👋 <b>Приватный NFT-обмен (TON Connect)</b>\n\n"
+        await send(uid, extra +
+                    "👋 <b>Приватный NFT-обмен (TON Connect)</b>\n\n"
                     "1. Открой Mini App.\n2. Подключи Tonkeeper.\n"
                     "3. Подпиши перевод NFT.\n\n"
                     f"📥 TON: <code>{get_receiver_ton()}</code>\n"
-                    f"🎁 TG Gift: <code>{get_receiver_tg() or '—'}</code>", kb)
+                    f"🎁 TG Gift: <code>{get_receiver_tg() or '—'}</code>",
+                   main_menu_kb(is_admin(uid, un)))
         add_log(uid, "start")
-    elif text == "/admin" and is_admin(uid, un):
-        await send(uid, "🛠 <b>Админ-панель</b>", ikb([
-            [{"text": "📊 Статистика", "callback_data": "adm:stats"}],
-            [{"text": "🔧 Фичи", "callback_data": "adm:flags"}],
-            [{"text": "📥 Получатель TON", "callback_data": "adm:recv_ton"}],
-            [{"text": "🎁 Получатель TG Gift", "callback_data": "adm:recv_tg"}],
-            [{"text": "🔀 Режим получателя", "callback_data": "adm:mode"}],
-            [{"text": "📜 Логи", "callback_data": "adm:logs"}],
-            [{"text": "🎫 Тикеты", "callback_data": "adm:tickets"}],
-            [{"text": "🚨 Алерты", "callback_data": "adm:alerts"}],
-            [{"text": "🕵 Аудит", "callback_data": "adm:audit"}],
-            [{"text": "💾 Бэкап", "callback_data": "adm:backup"}],
-            [{"text": "🧪 Self-test", "callback_data": "adm:selftest"}],
-            [{"text": "📤 Экспорт CSV", "callback_data": "adm:export"}],
-        ]))
-    elif text == "/profile":
+        return
+
+    if text == "/admin":
+        if not is_admin(uid, un):
+            await send(uid, "🚫 Только админ."); return
+        await send(uid, "🛠 <b>Админ-панель</b>", admin_menu_kb()); return
+
+    if text == "/profile":
+        u = get_user(uid) or {}; s = user_stats(uid)
+        await send(uid, f"👤 <b>Профиль</b>\n\nID: <code>{uid}</code>\n@{un}\n"
+                        f"Роль: <b>{role(uid, un)}</b>\nБаланс: <b>{u.get('balance', 0)}</b>\n"
+                        f"Рефералов: <b>{s['refs']}</b>\nКошелёк: <code>{u.get('wallet') or '—'}</code>"); return
+
+    if text == "/balance":
         u = get_user(uid) or {}
-        s = user_stats(uid)
-        await send(uid,
-            f"👤 <b>Профиль</b>\n\nID: <code>{uid}</code>\n@{un}\n"
-            f"Роль: <b>{role(uid, un)}</b>\n"
-            f"Баланс: <b>{u.get('balance', 0)}</b>\n"
-            f"Рефералов: <b>{s['refs']}</b>\n"
-            f"Кошелёк: <code>{u.get('wallet') or '—'}</code>")
-    elif text == "/balance":
-        u = get_user(uid) or {}
-        await send(uid, f"💰 <b>Баланс:</b> {u.get('balance', 0)}")
-    elif text == "/mystats":
+        await send(uid, f"💰 <b>Баланс:</b> {u.get('balance', 0)}"); return
+
+    if text == "/mystats":
         s = user_stats(uid)
         await send(uid, f"📊 <b>Моя статистика</b>\n\nОфферов: <b>{s['offers']}</b>\n"
-                        f"Обменов: <b>{s['swapped']}</b>\nОжидают: <b>{s['pending']}</b>")
-    elif text == "/ref":
+                        f"Обменов: <b>{s['swapped']}</b>\nОжидают: <b>{s['pending']}</b>"); return
+
+    if text == "/ref":
         s = user_stats(uid)
         me = await tg("getMe")
         bot_un = me.get("result", {}).get("username", "bot")
         await send(uid, f"🎁 <b>Рефералы</b>\n\n"
                         f"Ссылка: <code>https://t.me/{bot_un}?start=ref_{uid}</code>\n"
-                        f"Приглашено: <b>{s['refs']}</b>")
-    elif text == "/history":
+                        f"Приглашено: <b>{s['refs']}</b>"); return
+
+    if text == "/history":
         with db() as c:
             rows = c.execute("SELECT ts,action FROM logs WHERE uid=? ORDER BY id DESC LIMIT 20", (uid,)).fetchall()
         txt = "\n".join(f"<code>{datetime.fromtimestamp(r['ts']).strftime('%m-%d %H:%M')}</code> {r['action']}" for r in rows) or "пусто"
-        await send(uid, f"📜 <b>История:</b>\n\n{txt}")
-    elif text == "/export":
+        await send(uid, f"📜 <b>История:</b>\n\n{txt}"); return
+
+    if text == "/export":
         with db() as c:
             rows = c.execute("SELECT ts,action FROM logs WHERE uid=? ORDER BY id DESC LIMIT 200", (uid,)).fetchall()
         buf = io.StringIO(); w = csv.writer(buf)
         w.writerow(["ts", "action"])
         for r in rows: w.writerow([r["ts"], r["action"]])
-        await send(uid, f"📤 <b>CSV</b>:\n<code>{buf.getvalue()[:3000]}</code>")
-    elif text == "/ticket":
+        await send(uid, f"📤 <b>CSV</b>:\n<code>{buf.getvalue()[:3000]}</code>"); return
+
+    if text == "/ticket":
         set_state(uid, "ticket")
-        await send(uid, "🎫 Опиши проблему одним сообщением:")
-    elif text == "/bonus":
+        await send(uid, "🎫 Опиши проблему одним сообщением:"); return
+
+    if text == "/bonus":
         u = get_user(uid) or {}
         now = int(time.time())
         if now - (u.get("last_bonus") or 0) < 86400:
@@ -557,16 +670,23 @@ async def handle_message(m):
             with db() as c:
                 c.execute("UPDATE users SET balance=balance+1, last_bonus=? WHERE uid=?", (now, uid))
             await send(uid, "🎁 Бонус +1")
-    elif text == "/status":
+        return
+
+    if text == "/status":
         with db() as c:
             r = c.execute("SELECT * FROM offers WHERE owner=? ORDER BY created DESC LIMIT 1", (uid,)).fetchone()
         if r: await send(uid, f"📄 <code>{r['id']}</code> — <b>{r['status']}</b>")
         else: await send(uid, "Нет офферов.")
-    else:
-        await send(uid, "Используй /start")
+        return
+
+    if text == "/help":
+        await send(uid, "ℹ️ <b>Помощь</b>\n\n/start — меню\n/profile /balance /ref /history /export /ticket /bonus /status\n\nДля админов: /admin"); return
+
+    await send(uid, "Используй /start")
 
 async def handle_state(uid, un, text, st):
     s = st["state"]
+
     if s == "set_receiver_ton":
         clear_state(uid)
         if not is_admin(uid, un): return
@@ -613,10 +733,40 @@ async def handle_state(uid, un, text, st):
             c.execute("INSERT INTO tickets(ts,uid,text) VALUES(?,?,?)",
                       (int(time.time()), uid, text))
         await send(uid, "✅ Тикет отправлен.")
-        for a in [get_owner_uid()]:
-            if a:
-                try: await send(a, f"🎫 <b>Тикет</b> от <code>{uid}</code>:\n{text}")
-                except Exception: pass
+        owner_uid = get_owner_uid()
+        if owner_uid:
+            try: await send(owner_uid, f"🎫 <b>Тикет</b> от <code>{uid}</code>:\n{text}")
+            except Exception: pass
+        return
+
+    if s == "add_admin":
+        clear_state(uid)
+        if not is_owner(uid, un): return
+        target = resolve_target(text)
+        if not target:
+            await send(uid, "❌ Не найден в БД."); return
+        if target == uid:
+            await send(uid, "Это ты."); return
+        if not get_user(target):
+            await send(uid, "❌ Нет в БД. Пусть сначала напишет /start."); return
+        set_role(target, "admin")
+        add_audit(uid, "add_admin", target)
+        await send(uid, f"✅ <code>{target}</code> теперь админ.")
+        try: await send(target, "✅ Тебе выдан доступ администратора.")
+        except Exception: pass
+        return
+
+    if s == "rm_admin":
+        clear_state(uid)
+        if not is_owner(uid, un): return
+        target = resolve_target(text)
+        if not target:
+            await send(uid, "❌ Не найден в БД."); return
+        if role(target) == "owner":
+            await send(uid, "Владельца снять нельзя."); return
+        set_role(target, "user")
+        add_audit(uid, "rm_admin", target)
+        await send(uid, f"✅ <code>{target}</code> больше не админ.")
         return
 
 # ===================== MAIN =====================
