@@ -23,10 +23,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 
-# ===================== КОНФИГ (ЗАПОЛНИ ЗДЕСЬ ИЛИ ЧЕРЕЗ ENV) =====================
+# ===================== КОНФИГ =====================
 BOT_TOKEN       = os.getenv("BOT_TOKEN",       "ВСТАВЬ_СЮДА_ТОКЕН_БОТА")
 API_BASE        = os.getenv("API_BASE",        "ВСТАВЬ_СЮДА_API_BASE")
-API_KEY         = os.getenv("API_KEY",         "ВСТАВЬ_СЮДА_API_KEY")
+API_HASH        = os.getenv("API_HASH",        "ВСТАВЬ_СЮДА_API_HASH")
 OWNER_USERNAME  = os.getenv("OWNER_USERNAME",  "sviat787")
 ESCROW_TTL_SEC  = int(os.getenv("ESCROW_TTL_SEC",  "900"))
 RATE_LIMIT_SEC  = int(os.getenv("RATE_LIMIT_SEC",  "3"))
@@ -235,7 +235,7 @@ def rate_limited(uid: int) -> bool:
 
 # ===================== API =====================
 async def api_create_escrow(owner_id: int, nft_url: str, ttl_sec: int) -> dict:
-    headers = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {API_HASH}", "Content-Type": "application/json"}
     async with aiohttp.ClientSession() as s:
         async with s.post(f"{API_BASE}/escrow/offers",
                           json={"owner_id": owner_id, "nft_url": nft_url, "ttl_sec": ttl_sec},
@@ -244,14 +244,14 @@ async def api_create_escrow(owner_id: int, nft_url: str, ttl_sec: int) -> dict:
             return await r.json()
 
 async def api_get_escrow(offer_id: str) -> dict:
-    headers = {"Authorization": f"Bearer {API_KEY}"}
+    headers = {"Authorization": f"Bearer {API_HASH}"}
     async with aiohttp.ClientSession() as s:
         async with s.get(f"{API_BASE}/escrow/offers/{offer_id}", headers=headers) as r:
             r.raise_for_status()
             return await r.json()
 
 async def api_cancel_escrow(offer_id: str) -> dict:
-    headers = {"Authorization": f"Bearer {API_KEY}"}
+    headers = {"Authorization": f"Bearer {API_HASH}"}
     async with aiohttp.ClientSession() as s:
         async with s.post(f"{API_BASE}/escrow/offers/{offer_id}/cancel", headers=headers) as r:
             r.raise_for_status()
@@ -718,4 +718,5 @@ async def msg_block_user(message: Message, state: FSMContext):
         except ValueError: target = None
     if target is None:
         await message.answer("❌ Пользователь не найден в БД."); return
-    if await is_owner(target
+    if await is_owner(target):
+        await message.answer("Владельца блокировать нельзя
