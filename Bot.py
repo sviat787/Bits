@@ -1,722 +1,1075 @@
-# app.py — Telegram-бот приватного NFT-обмена (эскроу) с админ-панелью
-# Владелец: @sviat787
-# Требования: python 3.10+, aiogram 3.13+, aiohttp, aiosqlite
-# Установка: pip install aiogram==3.13.1 aiohttp aiosqlite
+# app.py — NFT-ескроу бот + адмін-панель + whitelist + глобальні фічі + мова
+# Без aiogram/pydantic. Тільки aiohttp + sqlite3.
+# Власник: @sviat787
 
-import os
-import asyncio
-import re
-import time
-import aiohttp
-import aiosqlite
-from typing import Optional
+import os, re, time, csv, io, sqlite3, asyncio, aiohttp
+from datetime import datetime
 
-from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart, Command
-from aiogram.types import (
-    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
-    BotCommand, BotCommandScopeDefault,
-)
-from aiogram.enums import ParseMode
-from aiogram.client.default import DefaultBotProperties
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.storage.memory import MemoryStorage
-
-# ===================== КОНФИГ =====================
-BOT_TOKEN       = os.getenv("BOT_TOKEN",       "ВСТАВЬ_СЮДА_ТОКЕН_БОТА")
-API_BASE        = os.getenv("API_BASE",        "ВСТАВЬ_СЮДА_API_BASE")
-API_HASH        = os.getenv("API_HASH",        "ВСТАВЬ_СЮДА_API_HASH")
-OWNER_USERNAME  = os.getenv("OWNER_USERNAME",  "sviat787")
+# ===================== КОНФІГ =====================
+BOT_TOKEN       = os.getenv("BOT_TOKEN",       "ВСТАВЬ_ТОКЕН")
+API_BASE        = os.getenv("API_BASE",        "https://example.com")
+API_HASH        = os.getenv("API_HASH",        "ВСТАВЬ_HASH")
+OWNER_USERNAME  = os.getenv("OWNER_USERNAME",  "sviat787").lower().lstrip("@")
 ESCROW_TTL_SEC  = int(os.getenv("ESCROW_TTL_SEC",  "900"))
 RATE_LIMIT_SEC  = int(os.getenv("RATE_LIMIT_SEC",  "3"))
 MAX_URL_PER_DAY = int(os.getenv("MAX_URL_PER_DAY", "50"))
 DB_PATH         = os.getenv("DB_PATH",         "bot.db")
 
+TG_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 URL_RE = re.compile(r"https?://\S+")
 
-# ===================== БОТ =====================
-bot = Bot(
-    token=BOT_TOKEN,
-    default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-)
-dp = Dispatcher(storage=MemoryStorage())
+# ===================== ГЛОБАЛЬНІ ФІЧІ =====================
+FLAGS = [
+    ("maintenance",  "🚧 Тех. роботи",    "0"),
+    ("bonus",        "🎁 Бонус",           "1"),
+    ("tickets",      "🎫 Тікети",          "1"),
+    ("refs",         "🎁 Реферали",        "1"),
+    ("export",       "📤 Експорт CSV",     "1"),
+    ("announce",     "📢 Банер",           "0"),
+    ("private",      "🔒 Приватний режим", "1"),
+]
+DEFAULT_FLAGS = {k: v for k, _, v in FLAGS}
 
-# ===================== FSM =====================
-class AdminSG(StatesGroup):
-    add_admin         = State()
-    remove_admin      = State()
-    broadcast_text    = State()
-    broadcast_confirm = State()
-    set_limit         = State()
-    set_ttl           = State()
-    block_user        = State()
-    unblock_user      = State()
+# ===================== ПЕРЕКЛАДИ =====================
+TEXTS = {
+    "uk": {
+        "start": "👋 <b>Приватний NFT-обмін (ескроу)</b>\n\n1. Пришли посилання на NFT — він блокується.\n2. Бот видає claim-посилання.\n3. Друг відкриває та надсилає свій NFT.\n4. Бекенд атомарно міняє NFT.\n5. Таймаут {ttl} хв.\n\n{extra}Обери дію:",
+        "menu": "📋 <b>Головне меню</b>",
+        "btn_new": "🆕 Новий обмін",
+        "btn_my": "📄 Мої офери",
+        "btn_help": "ℹ️ Допомога",
+        "btn_admin": "🛠 Адмін-панель",
+        "btn_bonus": "🎁 Щоденний бонус",
+        "help": "ℹ️ <b>Допомога</b>\n\n/start — меню\n/status — статус\n/cancel — скасувати\n/bonus — бонус",
+        "send_nft": "🔗 Пришли посилання на NFT:",
+        "blocking": "⏳ Блокую NFT...",
+        "api_err": "❌ Помилка API: <code>{e}</code>",
+        "offer_ok": "✅ NFT в ескроу.\n\n<code>{url}</code>\n\nПерекинь другу.",
+        "open_claim": "🔗 Відкрити",
+        "no_offers": "Оферів немає.",
+        "no_active": "Немає активних оферів.",
+        "no_cancel": "Немає що скасовувати.",
+        "cancelled": "↩️ Офер скасовано.",
+        "blocked": "🚫 Тебе заблоковано.",
+        "too_fast": "⏳ Занадто часто.",
+        "limit_hit": "🚫 Ліміт {lim}/добу.",
+        "private_bot": "🔒 Приватний бот. Заявку надіслано адміну.",
+        "pending_wait": "⏳ Заявка вже надіслана.",
+        "denied": "🚫 Відмовлено.",
+        "access_allowed": "✅ Доступ надано. Напиши /start",
+        "new_request": "🔔 <b>Заявка</b>\n\nID: <code>{uid}</code>\n@{un}\n{fn}",
+        "btn_allow": "✅ Дозволити",
+        "btn_deny": "❌ Відмовити",
+        "allowed_ok": "✅ Дозволено <code>{uid}</code>",
+        "denied_ok": "❌ Відмовлено <code>{uid}</code>",
+        "only_admin": "🚫 Тільки адмін.",
+        "only_owner": "🚫 Тільки власник.",
+        "admin_panel": "🛠 <b>Адмін-панель</b>",
+        "btn_stats": "📊 Статистика",
+        "btn_admins": "👥 Адміни",
+        "btn_whitelist": "✅ Whitelist",
+        "btn_pending": "⏳ Заявки",
+        "btn_blocks": "🚫 Блокування",
+        "btn_broadcast": "📢 Розсилка",
+        "btn_settings": "⚙️ Налаштування",
+        "btn_flags": "🔧 Фічі (глобально)",
+        "btn_logs": "📜 Логи",
+        "btn_add_admin": "➕ Призначити адміна",
+        "btn_rm_admin": "➖ Зняти адміна",
+        "btn_back": "🔙 Назад",
+        "stats": "📊 <b>Статистика</b>\n\n👤 Юзерів: <b>{users}</b>\n✅ Дозволено: <b>{allowed}</b>\n⏳ Заявок: <b>{pending}</b>\n🚫 Блок: <b>{blocked}</b>\n📦 Оферів: <b>{offers}</b>\n✅ Обмінів: <b>{swapped}</b>\n⏳ Очікують: <b>{pending_offers}</b>\n⌛ Спливли: <b>{expired}</b>\n↩️ Скасовані: <b>{cancelled}</b>",
+        "admins_list": "👥 <b>Адміни</b>\n\n{list}\n👑 @{owner}",
+        "whitelist_empty": "Whitelist пустий.",
+        "whitelist": "✅ <b>Whitelist</b>\n\n{list}",
+        "no_requests": "Немає заявок.",
+        "blocked_list_empty": "Немає заблокованих.",
+        "blocked_list": "🚫 <b>Заблоковані</b>\n\n{list}",
+        "ask_user_id": "Пришли ID або @username:",
+        "not_found": "❌ Не знайдено.",
+        "this_owner": "Це власник.",
+        "owner_cant_remove": "Власника зняти не можна.",
+        "owner_cant_block": "Власника заблокувати не можна.",
+        "admin_added": "✅ <code>{uid}</code> — адмін.",
+        "admin_removed": "✅ <code>{uid}</code> — не адмін.",
+        "blocked_ok": "🚫 <code>{uid}</code> заблоковано.",
+        "unblocked_ok": "✅ <code>{uid}</code> розблоковано.",
+        "broadcast_ask": "📢 Пришли текст:",
+        "broadcast_confirm": "⚠️ Надіслати всім?\n\n{text}\n\nНапиши <b>yes</b>:",
+        "broadcast_cancel": "Скасовано.",
+        "broadcast_sent": "✅ Надіслано: {sent}, помилок: {failed}",
+        "broadcast_header": "📢 <b>Розсилка</b>\n\n{text}",
+        "ttl_ask": "⏱ TTL (сек, >= 60):",
+        "ttl_bad": "❌ Ціле >= 60.",
+        "ttl_ok": "✅ TTL = {v} сек.",
+        "limit_ask": "📈 Ліміт/добу (>= 1):",
+        "limit_bad": "❌ Ціле >= 1.",
+        "limit_ok": "✅ Ліміт = {v}/добу.",
+        "settings": "⚙️ <b>Налаштування</b>",
+        "ttl_btn": "⏱ TTL: {ttl} сек",
+        "limit_btn": "📈 Ліміт: {lim}/добу",
+        "lang_btn": "🌐 Мова для всіх: {lang}",
+        "lang_title": "🌐 <b>Мова для всього бота</b>\n\nОбери — застосується для ВСІХ:",
+        "lang_changed": "✅ Мову змінено на {lang}",
+        "logs_empty": "Логи пусті.",
+        "logs": "📜 <b>Логи</b>\n\n{list}",
+        "admin_ask": "➕ ID/@username нового адміна:",
+        "admin_rm_ask": "➖ ID/@username для зняття:",
+        "user_not_found": "❌ Не знайдено в БД.",
+        "lang_uk": "🇺🇦 Українська",
+        "lang_ru": "🇷🇺 Русский",
+        "lang_en": "🇬🇧 English",
+        "access_add_ask": "🔑 ID/@username кому дозволити:",
+        "access_rm_ask": "🔑 ID/@username кому заборонити:",
+        "access_added": "✅ <code>{uid}</code> отримав доступ.",
+        "access_removed": "✅ <code>{uid}</code> без доступу.",
+        "btn_access_add": "🔑 Додати доступ",
+        "btn_access_rm": "🔒 Прибрати доступ",
+        "maintenance": "🚧 <b>Тех. роботи</b>\n\nБот тимчасово недоступний.",
+        "bonus_ok": "🎁 Бонус +{amt}!",
+        "bonus_wait": "⏳ Наступний бонус через {h} год.",
+        "bonus_off": "🔕 Бонус вимкнено.",
+        "flags_title": "🔧 <b>Глобальні фічі</b>\n\nНатисни — увімк/вимк для ВСІХ:",
+        "flag_on": "✅ {name}",
+        "flag_off": "❌ {name}",
+        "announce_ask": "📢 Текст банера (або 'off'):",
+        "announce_set": "✅ Банер оновлено.",
+        "announce_off": "✅ Банер вимкнено.",
+        "export_sent": "📤 CSV надіслано.",
+        "export_empty": "Немає даних.",
+    },
+    "ru": {
+        "start": "👋 <b>Приватный NFT-обмен (эскроу)</b>\n\n1. Пришли ссылку на NFT — он блокируется.\n2. Бот выдаёт claim-ссылку.\n3. Друг открывает и присылает свой NFT.\n4. Бэкенд атомарно меняет NFT.\n5. Таймаут {ttl} мин.\n\n{extra}Выбери действие:",
+        "menu": "📋 <b>Главное меню</b>",
+        "btn_new": "🆕 Новый обмен",
+        "btn_my": "📄 Мои офферы",
+        "btn_help": "ℹ️ Помощь",
+        "btn_admin": "🛠 Админ-панель",
+        "btn_bonus": "🎁 Ежедневный бонус",
+        "help": "ℹ️ <b>Помощь</b>\n\n/start — меню\n/status — статус\n/cancel — отменить\n/bonus — бонус",
+        "send_nft": "🔗 Пришли ссылку на NFT:",
+        "blocking": "⏳ Блокирую NFT...",
+        "api_err": "❌ Ошибка API: <code>{e}</code>",
+        "offer_ok": "✅ NFT в эскроу.\n\n<code>{url}</code>\n\nПерекинь другу.",
+        "open_claim": "🔗 Открыть",
+        "no_offers": "Офферов нет.",
+        "no_active": "Нет активных офферов.",
+        "no_cancel": "Нечего отменять.",
+        "cancelled": "↩️ Оффер отменён.",
+        "blocked": "🚫 Ты заблокирован.",
+        "too_fast": "⏳ Слишком часто.",
+        "limit_hit": "🚫 Лимит {lim}/сутки.",
+        "private_bot": "🔒 Приватный бот. Заявка отправлена админу.",
+        "pending_wait": "⏳ Заявка уже отправлена.",
+        "denied": "🚫 Отказано.",
+        "access_allowed": "✅ Доступ предоставлен. Напиши /start",
+        "new_request": "🔔 <b>Заявка</b>\n\nID: <code>{uid}</code>\n@{un}\n{fn}",
+        "btn_allow": "✅ Разрешить",
+        "btn_deny": "❌ Отказать",
+        "allowed_ok": "✅ Разрешено <code>{uid}</code>",
+        "denied_ok": "❌ Отказано <code>{uid}</code>",
+        "only_admin": "🚫 Только админ.",
+        "only_owner": "🚫 Только владелец.",
+        "admin_panel": "🛠 <b>Админ-панель</b>",
+        "btn_stats": "📊 Статистика",
+        "btn_admins": "👥 Админы",
+        "btn_whitelist": "✅ Whitelist",
+        "btn_pending": "⏳ Заявки",
+        "btn_blocks": "🚫 Блокировки",
+        "btn_broadcast": "📢 Рассылка",
+        "btn_settings": "⚙️ Настройки",
+        "btn_flags": "🔧 Фичи (глобально)",
+        "btn_logs": "📜 Логи",
+        "btn_add_admin": "➕ Назначить админа",
+        "btn_rm_admin": "➖ Снять админа",
+        "btn_back": "🔙 Назад",
+        "stats": "📊 <b>Статистика</b>\n\n👤 Юзеров: <b>{users}</b>\n✅ Разрешено: <b>{allowed}</b>\n⏳ Заявок: <b>{pending}</b>\n🚫 Блок: <b>{blocked}</b>\n📦 Офферов: <b>{offers}</b>\n✅ Обменов: <b>{swapped}</b>\n⏳ Ожидают: <b>{pending_offers}</b>\n⌛ Истекли: <b>{expired}</b>\n↩️ Отменены: <b>{cancelled}</b>",
+        "admins_list": "👥 <b>Админы</b>\n\n{list}\n👑 @{owner}",
+        "whitelist_empty": "Whitelist пуст.",
+        "whitelist": "✅ <b>Whitelist</b>\n\n{list}",
+        "no_requests": "Нет заявок.",
+        "blocked_list_empty": "Нет заблокированных.",
+        "blocked_list": "🚫 <b>Заблокированные</b>\n\n{list}",
+        "ask_user_id": "Пришли ID или @username:",
+        "not_found": "❌ Не найдено.",
+        "this_owner": "Это владелец.",
+        "owner_cant_remove": "Владельца снять нельзя.",
+        "owner_cant_block": "Владельца заблокировать нельзя.",
+        "admin_added": "✅ <code>{uid}</code> — админ.",
+        "admin_removed": "✅ <code>{uid}</code> — не админ.",
+        "blocked_ok": "🚫 <code>{uid}</code> заблокирован.",
+        "unblocked_ok": "✅ <code>{uid}</code> разблокирован.",
+        "broadcast_ask": "📢 Пришли текст:",
+        "broadcast_confirm": "⚠️ Отправить всем?\n\n{text}\n\nНапиши <b>yes</b>:",
+        "broadcast_cancel": "Отменено.",
+        "broadcast_sent": "✅ Отправлено: {sent}, ошибок: {failed}",
+        "broadcast_header": "📢 <b>Рассылка</b>\n\n{text}",
+        "ttl_ask": "⏱ TTL (сек, >= 60):",
+        "ttl_bad": "❌ Целое >= 60.",
+        "ttl_ok": "✅ TTL = {v} сек.",
+        "limit_ask": "📈 Лимит/сутки (>= 1):",
+        "limit_bad": "❌ Целое >= 1.",
+        "limit_ok": "✅ Лимит = {v}/сутки.",
+        "settings": "⚙️ <b>Настройки</b>",
+        "ttl_btn": "⏱ TTL: {ttl} сек",
+        "limit_btn": "📈 Лимит: {lim}/сутки",
+        "lang_btn": "🌐 Язык для всех: {lang}",
+        "lang_title": "🌐 <b>Язык для всего бота</b>\n\nВыбери — применится для ВСЕХ:",
+        "lang_changed": "✅ Язык изменён на {lang}",
+        "logs_empty": "Логи пусты.",
+        "logs": "📜 <b>Логи</b>\n\n{list}",
+        "admin_ask": "➕ ID/@username нового админа:",
+        "admin_rm_ask": "➖ ID/@username для снятия:",
+        "user_not_found": "❌ Не найдено в БД.",
+        "lang_uk": "🇺🇦 Українська",
+        "lang_ru": "🇷🇺 Русский",
+        "lang_en": "🇬🇧 English",
+        "access_add_ask": "🔑 ID/@username кому разрешить:",
+        "access_rm_ask": "🔑 ID/@username кому запретить:",
+        "access_added": "✅ <code>{uid}</code> получил доступ.",
+        "access_removed": "✅ <code>{uid}</code> без доступа.",
+        "btn_access_add": "🔑 Дать доступ",
+        "btn_access_rm": "🔒 Убрать доступ",
+        "maintenance": "🚧 <b>Тех. работы</b>\n\nБот временно недоступен.",
+        "bonus_ok": "🎁 Бонус +{amt}!",
+        "bonus_wait": "⏳ Следующий бонус через {h} ч.",
+        "bonus_off": "🔕 Бонус отключён.",
+        "flags_title": "🔧 <b>Глобальные фичи</b>\n\nНажми — вкл/выкл для ВСЕХ:",
+        "flag_on": "✅ {name}",
+        "flag_off": "❌ {name}",
+        "announce_ask": "📢 Текст баннера (или 'off'):",
+        "announce_set": "✅ Баннер обновлён.",
+        "announce_off": "✅ Баннер отключён.",
+        "export_sent": "📤 CSV отправлен.",
+        "export_empty": "Нет данных.",
+    },
+    "en": {
+        "start": "👋 <b>Private NFT escrow</b>\n\n1. Send an NFT link — it is locked.\n2. Bot returns a claim link.\n3. Friend opens and sends their NFT.\n4. Backend atomically swaps NFTs.\n5. Timeout {ttl} min.\n\n{extra}Choose action:",
+        "menu": "📋 <b>Main menu</b>",
+        "btn_new": "🆕 New exchange",
+        "btn_my": "📄 My offers",
+        "btn_help": "ℹ️ Help",
+        "btn_admin": "🛠 Admin panel",
+        "btn_bonus": "🎁 Daily bonus",
+        "help": "ℹ️ <b>Help</b>\n\n/start — menu\n/status — status\n/cancel — cancel\n/bonus — bonus",
+        "send_nft": "🔗 Send NFT link:",
+        "blocking": "⏳ Locking NFT...",
+        "api_err": "❌ API error: <code>{e}</code>",
+        "offer_ok": "✅ NFT escrowed.\n\n<code>{url}</code>\n\nForward to a friend.",
+        "open_claim": "🔗 Open",
+        "no_offers": "No offers.",
+        "no_active": "No active offers.",
+        "no_cancel": "Nothing to cancel.",
+        "cancelled": "↩️ Offer cancelled.",
+        "blocked": "🚫 You are blocked.",
+        "too_fast": "⏳ Too fast.",
+        "limit_hit": "🚫 Daily limit {lim}.",
+        "private_bot": "🔒 Private bot. Request sent to admin.",
+        "pending_wait": "⏳ Request already sent.",
+        "denied": "🚫 Access denied.",
+        "access_allowed": "✅ Access granted. Send /start",
+        "new_request": "🔔 <b>Request</b>\n\nID: <code>{uid}</code>\n@{un}\n{fn}",
+        "btn_allow": "✅ Allow",
+        "btn_deny": "❌ Deny",
+        "allowed_ok": "✅ Allowed <code>{uid}</code>",
+        "denied_ok": "❌ Denied <code>{uid}</code>",
+        "only_admin": "🚫 Admins only.",
+        "only_owner": "🚫 Owner only.",
+        "admin_panel": "🛠 <b>Admin panel</b>",
+        "btn_stats": "📊 Stats",
+        "btn_admins": "👥 Admins",
+        "btn_whitelist": "✅ Whitelist",
+        "btn_pending": "⏳ Requests",
+        "btn_blocks": "🚫 Blocks",
+        "btn_broadcast": "📢 Broadcast",
+        "btn_settings": "⚙️ Settings",
+        "btn_flags": "🔧 Global features",
+        "btn_logs": "📜 Logs",
+        "btn_add_admin": "➕ Add admin",
+        "btn_rm_admin": "➖ Remove admin",
+        "btn_back": "🔙 Back",
+        "stats": "📊 <b>Stats</b>\n\n👤 Users: <b>{users}</b>\n✅ Allowed: <b>{allowed}</b>\n⏳ Requests: <b>{pending}</b>\n🚫 Blocked: <b>{blocked}</b>\n📦 Offers: <b>{offers}</b>\n✅ Swaps: <b>{swapped}</b>\n⏳ Pending: <b>{pending_offers}</b>\n⌛ Expired: <b>{expired}</b>\n↩️ Cancelled: <b>{cancelled}</b>",
+        "admins_list": "👥 <b>Admins</b>\n\n{list}\n👑 @{owner}",
+        "whitelist_empty": "Whitelist empty.",
+        "whitelist": "✅ <b>Whitelist</b>\n\n{list}",
+        "no_requests": "No requests.",
+        "blocked_list_empty": "No blocked.",
+        "blocked_list": "🚫 <b>Blocked</b>\n\n{list}",
+        "ask_user_id": "Send ID or @username:",
+        "not_found": "❌ Not found.",
+        "this_owner": "This is owner.",
+        "owner_cant_remove": "Owner cannot be removed.",
+        "owner_cant_block": "Owner cannot be blocked.",
+        "admin_added": "✅ <code>{uid}</code> is admin.",
+        "admin_removed": "✅ <code>{uid}</code> is not admin.",
+        "blocked_ok": "🚫 <code>{uid}</code> blocked.",
+        "unblocked_ok": "✅ <code>{uid}</code> unblocked.",
+        "broadcast_ask": "📢 Send text:",
+        "broadcast_confirm": "⚠️ Send to everyone?\n\n{text}\n\nType <b>yes</b>:",
+        "broadcast_cancel": "Cancelled.",
+        "broadcast_sent": "✅ Sent: {sent}, failed: {failed}",
+        "broadcast_header": "📢 <b>Broadcast</b>\n\n{text}",
+        "ttl_ask": "⏱ TTL (sec, >= 60):",
+        "ttl_bad": "❌ Integer >= 60.",
+        "ttl_ok": "✅ TTL = {v} sec.",
+        "limit_ask": "📈 Daily limit (>= 1):",
+        "limit_bad": "❌ Integer >= 1.",
+        "limit_ok": "✅ Limit = {v}/day.",
+        "settings": "⚙️ <b>Settings</b>",
+        "ttl_btn": "⏱ TTL: {ttl} sec",
+        "limit_btn": "📈 Limit: {lim}/day",
+        "lang_btn": "🌐 Global language: {lang}",
+        "lang_title": "🌐 <b>Language for the whole bot</b>\n\nPick one — applies to ALL:",
+        "lang_changed": "✅ Language changed to {lang}",
+        "logs_empty": "Logs empty.",
+        "logs": "📜 <b>Logs</b>\n\n{list}",
+        "admin_ask": "➕ ID/@username of new admin:",
+        "admin_rm_ask": "➖ ID/@username to remove:",
+        "user_not_found": "❌ Not found in DB.",
+        "lang_uk": "🇺🇦 Українська",
+        "lang_ru": "🇷🇺 Русский",
+        "lang_en": "🇬🇧 English",
+        "access_add_ask": "🔑 ID/@username to allow:",
+        "access_rm_ask": "🔑 ID/@username to revoke:",
+        "access_added": "✅ <code>{uid}</code> granted.",
+        "access_removed": "✅ <code>{uid}</code> revoked.",
+        "btn_access_add": "🔑 Grant access",
+        "btn_access_rm": "🔒 Revoke access",
+        "maintenance": "🚧 <b>Maintenance</b>\n\nBot is temporarily unavailable.",
+        "bonus_ok": "🎁 Bonus +{amt}!",
+        "bonus_wait": "⏳ Next bonus in {h} h.",
+        "bonus_off": "🔕 Bonus disabled.",
+        "flags_title": "🔧 <b>Global features</b>\n\nTap to toggle for ALL users:",
+        "flag_on": "✅ {name}",
+        "flag_off": "❌ {name}",
+        "announce_ask": "📢 Banner text (or 'off'):",
+        "announce_set": "✅ Banner updated.",
+        "announce_off": "✅ Banner disabled.",
+        "export_sent": "📤 CSV sent.",
+        "export_empty": "No data.",
+    },
+}
 
 # ===================== БД =====================
-async def db_init():
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
+def db():
+    c = sqlite3.connect(DB_PATH)
+    c.row_factory = sqlite3.Row
+    return c
+
+def db_init():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS users(
             user_id INTEGER PRIMARY KEY,
             username TEXT,
             first_name TEXT,
             role TEXT DEFAULT 'user',
+            access TEXT DEFAULT 'none',
             is_blocked INTEGER DEFAULT 0,
-            created_at INTEGER
+            balance REAL DEFAULT 0,
+            wallet TEXT DEFAULT '',
+            last_bonus INTEGER DEFAULT 0,
+            created_at INTEGER,
+            last_seen INTEGER
         );
-        CREATE TABLE IF NOT EXISTS offers (
+        CREATE TABLE IF NOT EXISTS offers(
             offer_id TEXT PRIMARY KEY,
             owner_id INTEGER,
             nft_url TEXT,
             claim_url TEXT,
-            status TEXT,
+            status TEXT DEFAULT 'pending',
             counter_nft_url TEXT,
             created_at INTEGER,
             expires_at INTEGER
         );
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS stats(
+            user_id INTEGER, day TEXT, offers INTEGER DEFAULT 0,
+            PRIMARY KEY(user_id, day)
         );
-        CREATE TABLE IF NOT EXISTS stats (
-            user_id INTEGER,
-            day TEXT,
-            offers INTEGER DEFAULT 0,
-            PRIMARY KEY (user_id, day)
+        CREATE TABLE IF NOT EXISTS logs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER, user_id INTEGER, action TEXT, details TEXT
+        );
+        CREATE TABLE IF NOT EXISTS tickets(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts INTEGER, user_id INTEGER, text TEXT, status TEXT DEFAULT 'new'
         );
         """)
-        await db.commit()
+        if not c.execute("SELECT 1 FROM settings WHERE key='lang'").fetchone():
+            c.execute("INSERT INTO settings(key,value) VALUES('lang','uk')")
+        for k, v in DEFAULT_FLAGS.items():
+            key = f"flag_{k}"
+            if not c.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone():
+                c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (key, v))
 
-async def db_get_user(uid: int) -> Optional[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM users WHERE user_id=?", (uid,))
-        row = await cur.fetchone()
-        return dict(row) if row else None
+def get_setting(k, d):
+    with db() as c:
+        r = c.execute("SELECT value FROM settings WHERE key=?", (k,)).fetchone()
+        return r["value"] if r else d
 
-async def db_get_user_by_username(username: str) -> Optional[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM users WHERE LOWER(username)=LOWER(?)",
-            (username.lstrip("@"),),
+def set_setting(k, v):
+    with db() as c:
+        c.execute("INSERT INTO settings(key,value) VALUES(?,?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))
+
+def flag(name):
+    return get_setting(f"flag_{name}", DEFAULT_FLAGS.get(name, "0")) == "1"
+
+def toggle_flag(name):
+    new = "0" if flag(name) else "1"
+    set_setting(f"flag_{name}", new)
+    return new == "1"
+
+def lang():
+    l = get_setting("lang", "uk")
+    return l if l in TEXTS else "uk"
+
+def t(key, **kw):
+    s = TEXTS[lang()].get(key, key)
+    try:
+        return s.format(**kw)
+    except Exception:
+        return s
+
+def get_user(uid):
+    with db() as c:
+        r = c.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
+        return dict(r) if r else None
+
+def get_user_by_username(u):
+    u = u.lower().lstrip("@")
+    with db() as c:
+        r = c.execute("SELECT * FROM users WHERE LOWER(username)=?", (u,)).fetchone()
+        return dict(r) if r else None
+
+def upsert_user(uid, un, fn):
+    with db() as c:
+        c.execute(
+            "INSERT INTO users(user_id,username,first_name,created_at,last_seen) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, "
+            "first_name=excluded.first_name, last_seen=excluded.last_seen",
+            (uid, (un or "").lstrip("@"), fn or "", int(time.time()), int(time.time()))
         )
-        row = await cur.fetchone()
-        return dict(row) if row else None
 
-async def db_upsert_user(uid: int, username: str, first_name: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT INTO users(user_id, username, first_name, created_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name",
-            (uid, (username or "").lstrip("@"), first_name or "", int(time.time())),
-        )
-        await db.commit()
+def set_role(uid, r):
+    with db() as c: c.execute("UPDATE users SET role=? WHERE user_id=?", (r, uid))
 
-async def db_set_role(uid: int, role: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE users SET role=? WHERE user_id=?", (role, uid))
-        await db.commit()
+def set_access(uid, a):
+    with db() as c: c.execute("UPDATE users SET access=? WHERE user_id=?", (a, uid))
 
-async def db_set_blocked(uid: int, blocked: bool):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE users SET is_blocked=? WHERE user_id=?", (int(blocked), uid))
-        await db.commit()
+def set_blocked(uid, f):
+    with db() as c: c.execute("UPDATE users SET is_blocked=? WHERE user_id=?", (int(f), uid))
 
-async def db_list_admins() -> list[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM users WHERE role IN ('owner','admin') ORDER BY role, user_id"
-        )
-        return [dict(r) for r in await cur.fetchall()]
+def set_wallet(uid, w):
+    with db() as c: c.execute("UPDATE users SET wallet=? WHERE user_id=?", (w, uid))
 
-async def db_get_setting(key: str, default: str) -> str:
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT value FROM settings WHERE key=?", (key,))
-        row = await cur.fetchone()
-        return row[0] if row else default
+def add_balance(uid, amt):
+    with db() as c: c.execute("UPDATE users SET balance=balance+? WHERE user_id=?", (amt, uid))
 
-async def db_set_setting(key: str, value: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT INTO settings(key,value) VALUES(?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, value),
-        )
-        await db.commit()
+def set_last_bonus(uid, ts):
+    with db() as c: c.execute("UPDATE users SET last_bonus=? WHERE user_id=?", (ts, uid))
 
-async def db_save_offer(offer: dict):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT OR REPLACE INTO offers(offer_id, owner_id, nft_url, claim_url, status, created_at, expires_at) "
+def list_admins():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM users WHERE role IN ('owner','admin') ORDER BY role,user_id").fetchall()]
+
+def list_allowed():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM users WHERE access='allowed' ORDER BY created_at DESC").fetchall()]
+
+def list_pending():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM users WHERE access='pending' ORDER BY created_at DESC").fetchall()]
+
+def list_blocked():
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM users WHERE is_blocked=1 ORDER BY created_at DESC").fetchall()]
+
+def save_offer(o):
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO offers(offer_id,owner_id,nft_url,claim_url,status,created_at,expires_at) "
             "VALUES(?,?,?,?,?,?,?)",
-            (offer["offer_id"], offer["owner_id"], offer["nft_url"], offer["claim_url"],
-             offer.get("status", "pending"), int(time.time()), offer["expires_at"]),
+            (o["offer_id"], o["owner_id"], o["nft_url"], o["claim_url"],
+             o.get("status", "pending"), int(time.time()), o["expires_at"])
         )
-        await db.commit()
 
-async def db_update_offer_status(offer_id: str, status: str, counter_nft_url: str = ""):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "UPDATE offers SET status=?, counter_nft_url=? WHERE offer_id=?",
-            (status, counter_nft_url, offer_id),
-        )
-        await db.commit()
+def update_offer(oid, st, ctr=""):
+    with db() as c:
+        c.execute("UPDATE offers SET status=?, counter_nft_url=? WHERE offer_id=?",
+                  (st, ctr, oid))
 
-async def db_user_offers_today(uid: int) -> int:
+def offers_today(uid):
     day = time.strftime("%Y-%m-%d")
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute(
-            "SELECT offers FROM stats WHERE user_id=? AND day=?", (uid, day)
-        )
-        r = await cur.fetchone()
-        return r[0] if r else 0
+    with db() as c:
+        r = c.execute("SELECT offers FROM stats WHERE user_id=? AND day=?", (uid, day)).fetchone()
+        return r["offers"] if r else 0
 
-async def db_inc_user_offers(uid: int):
+def inc_offers(uid):
     day = time.strftime("%Y-%m-%d")
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT INTO stats(user_id, day, offers) VALUES(?,?,1) "
-            "ON CONFLICT(user_id, day) DO UPDATE SET offers = offers + 1",
-            (uid, day),
-        )
-        await db.commit()
+    with db() as c:
+        c.execute("INSERT INTO stats(user_id,day,offers) VALUES(?,?,1) "
+                  "ON CONFLICT(user_id,day) DO UPDATE SET offers=offers+1", (uid, day))
 
-async def db_stats() -> dict:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async def one(q):
-            cur = await db.execute(q)
-            return (await cur.fetchone())[0]
+def stats():
+    with db() as c:
+        one = lambda q: c.execute(q).fetchone()[0]
         return dict(
-            users=await one("SELECT COUNT(*) FROM users"),
-            offers=await one("SELECT COUNT(*) FROM offers"),
-            swapped=await one("SELECT COUNT(*) FROM offers WHERE status='swapped'"),
-            expired=await one("SELECT COUNT(*) FROM offers WHERE status='expired'"),
-            cancelled=await one("SELECT COUNT(*) FROM offers WHERE status='cancelled'"),
-            pending=await one("SELECT COUNT(*) FROM offers WHERE status='pending'"),
+            users=one("SELECT COUNT(*) FROM users"),
+            allowed=one("SELECT COUNT(*) FROM users WHERE access='allowed'"),
+            pending=one("SELECT COUNT(*) FROM users WHERE access='pending'"),
+            blocked=one("SELECT COUNT(*) FROM users WHERE is_blocked=1"),
+            offers=one("SELECT COUNT(*) FROM offers"),
+            swapped=one("SELECT COUNT(*) FROM offers WHERE status='swapped'"),
+            expired=one("SELECT COUNT(*) FROM offers WHERE status='expired'"),
+            cancelled=one("SELECT COUNT(*) FROM offers WHERE status='cancelled'"),
+            pending_offers=one("SELECT COUNT(*) FROM offers WHERE status='pending'"),
         )
 
-# ===================== РОЛИ =====================
-async def get_role(uid: int, username: str | None = None) -> str:
-    u = await db_get_user(uid)
-    if u and u["role"] == "owner":
-        return "owner"
-    uname = (username or (u["username"] if u else "") or "").lstrip("@").lower()
-    if uname == OWNER_USERNAME.lower():
-        if u:
-            await db_set_role(uid, "owner")
+def add_log(uid, action, details=""):
+    if not flag("logs"):
+        return
+    with db() as c:
+        c.execute("INSERT INTO logs(ts,user_id,action,details) VALUES(?,?,?,?)",
+                  (int(time.time()), uid, action, details))
+
+def get_logs(limit=30):
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
+
+def add_ticket(uid, text):
+    with db() as c:
+        c.execute("INSERT INTO tickets(ts,user_id,text) VALUES(?,?,?)",
+                  (int(time.time()), uid, text))
+
+def list_tickets(limit=20):
+    with db() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM tickets ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
+
+# ===================== РОЛІ =====================
+def get_role(uid, un=None):
+    u = get_user(uid)
+    if u and u["role"] == "owner": return "owner"
+    uname = (un or (u["username"] if u else "") or "").lower().lstrip("@")
+    if uname == OWNER_USERNAME:
+        if u: set_role(uid, "owner")
         return "owner"
     return u["role"] if u else "user"
 
-async def is_admin(uid: int, username: str | None = None) -> bool:
-    return await get_role(uid, username) in ("owner", "admin")
+def is_admin(uid, un=None): return get_role(uid, un) in ("owner", "admin")
+def is_owner(uid, un=None): return get_role(uid, un) == "owner"
 
-async def is_owner(uid: int, username: str | None = None) -> bool:
-    return await get_role(uid, username) == "owner"
-
-async def check_access(message: Message) -> bool:
-    u = await db_get_user(message.from_user.id)
-    if u and u["is_blocked"]:
-        await message.answer("🚫 Ты заблокирован. Обратись к администратору.")
-        return False
-    return True
+def has_access(uid, un=None):
+    if is_admin(uid, un): return True
+    if not flag("private"): return True
+    u = get_user(uid)
+    return bool(u and u["access"] == "allowed")
 
 # ===================== АНТИФЛУД =====================
-_last_action: dict[int, float] = {}
-
-def rate_limited(uid: int) -> bool:
-    now = time.time()
-    if now - _last_action.get(uid, 0) < RATE_LIMIT_SEC:
-        return True
-    _last_action[uid] = now
+_last = {}
+def rate_limited(uid):
+    n = time.time()
+    if n - _last.get(uid, 0) < RATE_LIMIT_SEC: return True
+    _last[uid] = n
     return False
 
-# ===================== API =====================
-async def api_create_escrow(owner_id: int, nft_url: str, ttl_sec: int) -> dict:
-    headers = {"Authorization": f"Bearer {API_HASH}", "Content-Type": "application/json"}
-    async with aiohttp.ClientSession() as s:
-        async with s.post(f"{API_BASE}/escrow/offers",
-                          json={"owner_id": owner_id, "nft_url": nft_url, "ttl_sec": ttl_sec},
-                          headers=headers) as r:
-            r.raise_for_status()
-            return await r.json()
+# ===================== TELEGRAM API =====================
+session = None
 
-async def api_get_escrow(offer_id: str) -> dict:
-    headers = {"Authorization": f"Bearer {API_HASH}"}
-    async with aiohttp.ClientSession() as s:
-        async with s.get(f"{API_BASE}/escrow/offers/{offer_id}", headers=headers) as r:
-            r.raise_for_status()
-            return await r.json()
+async def tg(method, **p):
+    async with session.post(f"{TG_API}/{method}", json=p) as r:
+        return await r.json()
 
-async def api_cancel_escrow(offer_id: str) -> dict:
-    headers = {"Authorization": f"Bearer {API_HASH}"}
-    async with aiohttp.ClientSession() as s:
-        async with s.post(f"{API_BASE}/escrow/offers/{offer_id}/cancel", headers=headers) as r:
-            r.raise_for_status()
-            return await r.json()
+async def send(cid, text, kb=None):
+    p = {"chat_id": cid, "text": text, "parse_mode": "HTML"}
+    if kb: p["reply_markup"] = kb
+    return await tg("sendMessage", **p)
 
-# ===================== КЛАВИАТУРЫ =====================
-def main_menu_kb(admin_flag: bool = False) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text="🆕 Новый обмен", callback_data="menu_new")],
-        [InlineKeyboardButton(text="📄 Мои офферы", callback_data="menu_my")],
-        [InlineKeyboardButton(text="ℹ️ Помощь", callback_data="menu_help")],
+async def edit(cid, mid, text, kb=None):
+    p = {"chat_id": cid, "message_id": mid, "text": text, "parse_mode": "HTML"}
+    if kb: p["reply_markup"] = kb
+    return await tg("editMessageText", **p)
+
+async def answer_cb(cbid, text=None, alert=False):
+    p = {"callback_query_id": cbid}
+    if text: p["text"] = text; p["show_alert"] = alert
+    return await tg("answerCallbackQuery", **p)
+
+def ikb(rows): return {"inline_keyboard": rows}
+def btn(txt, data=None, url=None):
+    return {"text": txt, "url": url} if url else {"text": txt, "callback_data": data}
+
+def main_menu(adm=False):
+    r = [
+        [btn(t("btn_new"), "menu_new")],
+        [btn(t("btn_my"), "menu_my")],
     ]
-    if admin_flag:
-        rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="adm_menu")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-def admin_menu_kb(owner_flag: bool = False) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text="📊 Статистика", callback_data="adm_stats")],
-        [InlineKeyboardButton(text="👥 Админы", callback_data="adm_admins")],
-        [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm_broadcast")],
-        [InlineKeyboardButton(text="⚙️ Настройки", callback_data="adm_settings")],
-        [InlineKeyboardButton(text="🚫 Блокировки", callback_data="adm_blocks")],
-    ]
-    if owner_flag:
-        rows.insert(2, [InlineKeyboardButton(text="➕ Назначить админа", callback_data="adm_add_admin")])
-        rows.insert(3, [InlineKeyboardButton(text="➖ Снять админа", callback_data="adm_rm_admin")])
-    rows.append([InlineKeyboardButton(text="🔙 Назад", callback_data="menu_back")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-# ===================== МЕНЮ КОМАНД =====================
-async def set_commands():
-    await bot.set_my_commands([
-        BotCommand(command="start",  description="Главное меню"),
-        BotCommand(command="menu",   description="Меню"),
-        BotCommand(command="status", description="Статус оффера"),
-        BotCommand(command="cancel", description="Отменить оффер"),
-        BotCommand(command="admin",  description="Админ-панель"),
-        BotCommand(command="help",   description="Помощь"),
-    ], scope=BotCommandScopeDefault())
-
-# ===================== СТАРТ =====================
-@dp.message(CommandStart())
-async def cmd_start(message: Message):
-    await db_upsert_user(message.from_user.id,
-                         message.from_user.username or "",
-                         message.from_user.first_name or "")
-    role = await get_role(message.from_user.id, message.from_user.username)
-    if role == "owner":
-        await db_set_role(message.from_user.id, "owner")
-
-    if not await check_access(message):
-        return
-
-    adm = await is_admin(message.from_user.id, message.from_user.username)
-    await message.answer(
-        "👋 <b>Приватный NFT-обмен (эскроу)</b>\n\n"
-        "Как работает:\n"
-        "1. Пришли ссылку на NFT — он <b>блокируется в эскроу</b>.\n"
-        "2. Бот выдаёт <b>claim-ссылку</b> — перекинь другу.\n"
-        "3. Друг открывает ссылку и присылает свой NFT — тоже в эскроу.\n"
-        "4. Бэкенд <b>атомарно меняет</b> NFT.\n"
-        f"5. Таймаут {ESCROW_TTL_SEC // 60} мин — эскроу вернёт NFT.\n\n"
-        "Выбери действие:",
-        reply_markup=main_menu_kb(adm),
-    )
-
-@dp.message(Command("menu"))
-async def cmd_menu(message: Message):
-    if not await check_access(message):
-        return
-    adm = await is_admin(message.from_user.id, message.from_user.username)
-    await message.answer("📋 <b>Главное меню</b>", reply_markup=main_menu_kb(adm))
-
-@dp.message(Command("help"))
-async def cmd_help(message: Message):
-    if not await check_access(message):
-        return
-    adm = await is_admin(message.from_user.id, message.from_user.username)
-    text = (
-        "ℹ️ <b>Помощь</b>\n\n"
-        "• <b>Новый обмен</b> — пришли ссылку на NFT.\n"
-        "• <b>Мои офферы</b> — список офферов.\n"
-        "• <b>/status</b> — статус последнего оффера.\n"
-        "• <b>/cancel</b> — отменить и вернуть NFT.\n"
-    )
+    if flag("bonus"):
+        r.append([btn(t("btn_bonus"), "menu_bonus")])
+    r.append([btn(t("btn_help"), "menu_help")])
     if adm:
-        text += "\n• <b>/admin</b> — админ-панель.\n"
-    await message.answer(text)
+        r.append([btn(t("btn_admin"), "adm_menu")])
+    return ikb(r)
 
-@dp.callback_query(F.data == "menu_back")
-async def cb_menu_back(cq: CallbackQuery):
-    adm = await is_admin(cq.from_user.id, cq.from_user.username)
-    await cq.message.edit_text("📋 <b>Главное меню</b>", reply_markup=main_menu_kb(adm))
-    await cq.answer()
+def admin_menu(owner=False):
+    r = [
+        [btn(t("btn_stats"), "adm_stats")],
+        [btn(t("btn_admins"), "adm_admins")],
+        [btn(t("btn_whitelist"), "adm_whitelist")],
+        [btn(t("btn_pending"), "adm_pending")],
+        [btn(t("btn_blocks"), "adm_blocks")],
+        [btn(t("btn_broadcast"), "adm_broadcast")],
+        [btn(t("btn_settings"), "adm_settings")],
+        [btn(t("btn_flags"), "adm_flags")],
+        [btn(t("btn_logs"), "adm_logs")],
+    ]
+    if owner:
+        r.insert(2, [btn(t("btn_add_admin"), "adm_add_admin")])
+        r.insert(3, [btn(t("btn_rm_admin"), "adm_rm_admin")])
+    r.append([btn(t("btn_back"), "menu_back")])
+    return ikb(r)
 
-@dp.callback_query(F.data == "menu_help")
-async def cb_menu_help(cq: CallbackQuery):
-    await cq.answer()
-    await cmd_help(cq.message)
+def flags_menu():
+    rows = []
+    for k, name, _ in FLAGS:
+        on = flag(k)
+        prefix = "✅" if on else "❌"
+        rows.append([btn(f"{prefix} {name}", f"adm_flag:{k}")])
+    rows.append([btn(t("btn_back"), "adm_menu")])
+    return ikb(rows)
 
-@dp.callback_query(F.data == "menu_new")
-async def cb_menu_new(cq: CallbackQuery):
-    await cq.answer()
-    await cq.message.answer("🔗 Пришли ссылку на свой NFT:")
+# ===================== NFT API =====================
+async def api_create_escrow(oid, url, ttl):
+    h = {"Authorization": f"Bearer {API_HASH}", "Content-Type": "application/json"}
+    async with session.post(f"{API_BASE}/escrow/offers",
+                            json={"owner_id": oid, "nft_url": url, "ttl_sec": ttl},
+                            headers=h) as r:
+        r.raise_for_status(); return await r.json()
 
-@dp.callback_query(F.data == "menu_my")
-async def cb_menu_my(cq: CallbackQuery):
-    await cq.answer()
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM offers WHERE owner_id=? ORDER BY created_at DESC LIMIT 10",
-            (cq.from_user.id,),
-        )
-        rows = await cur.fetchall()
-    if not rows:
-        await cq.message.answer("У тебя пока нет офферов.")
+async def api_get_escrow(oid):
+    h = {"Authorization": f"Bearer {API_HASH}"}
+    async with session.get(f"{API_BASE}/escrow/offers/{oid}", headers=h) as r:
+        r.raise_for_status(); return await r.json()
+
+async def api_cancel_escrow(oid):
+    h = {"Authorization": f"Bearer {API_HASH}"}
+    async with session.post(f"{API_BASE}/escrow/offers/{oid}/cancel", headers=h) as r:
+        r.raise_for_status(); return await r.json()
+
+# ===================== FSM =====================
+state = {}
+def set_state(uid, s, **d): state[uid] = {"state": s, "data": d}
+def get_state(uid): return state.get(uid)
+def clear_state(uid): state.pop(uid, None)
+
+# ===================== ACCESS =====================
+async def check_access(uid, un, fn):
+    u = get_user(uid)
+    if u and u["is_blocked"]:
+        await send(uid, t("blocked")); return False
+
+    if not flag("maintenance") or is_admin(uid, un):
+        if has_access(uid, un):
+            return True
+
+    if not flag("private"):
+        return True
+
+    if u and u["access"] == "pending":
+        await send(uid, t("pending_wait")); return False
+    if u and u["access"] == "denied":
+        await send(uid, t("denied")); return False
+
+    set_access(uid, "pending")
+    add_log(uid, "access_request", f"@{un}")
+    await send(uid, t("private_bot"))
+    for a in list_admins():
+        try:
+            kb = ikb([[btn(t("btn_allow"), f"allow:{uid}"),
+                       btn(t("btn_deny"), f"deny:{uid}")]])
+            await send(a["user_id"], t("new_request", uid=uid, un=un or "—", fn=fn or "—"), kb=kb)
+        except Exception:
+            pass
+    return False
+
+# ===================== HANDLERS =====================
+async def handle_message(msg):
+    uid = msg["from"]["id"]
+    un  = msg["from"].get("username") or ""
+    fn  = msg["from"].get("first_name") or ""
+    text = msg.get("text") or ""
+
+    upsert_user(uid, un, fn)
+    if get_role(uid, un) == "owner":
+        set_role(uid, "owner")
+
+    if flag("maintenance") and not is_admin(uid, un):
+        await send(uid, t("maintenance")); return
+
+    if not await check_access(uid, un, fn):
         return
-    text = "📄 <b>Последние офферы:</b>\n\n"
-    for r in rows:
-        text += f"• <code>{r['offer_id']}</code> — <b>{r['status']}</b>\n"
-    await cq.message.answer(text)
 
-# ===================== ПРИЁМ NFT-ССЫЛКИ =====================
-@dp.message(F.text.regexp(URL_RE))
-async def handle_nft_url(message: Message):
-    if not await check_access(message):
-        return
-    if rate_limited(message.from_user.id):
-        await message.answer("⏳ Слишком часто. Подожди пару секунд.")
+    if text.startswith("/start"):
+        extra = ""
+        if flag("announce"):
+            b = get_setting("announce_text", "")
+            if b:
+                extra = f"📢 <b>{b}</b>\n\n"
+        await send(uid, t("start", ttl=ESCROW_TTL_SEC // 60, extra=extra),
+                   kb=main_menu(is_admin(uid, un)))
+        add_log(uid, "start")
         return
 
-    ttl = int(await db_get_setting("ttl", str(ESCROW_TTL_SEC)))
-    max_day = int(await db_get_setting("max_url_per_day", str(MAX_URL_PER_DAY)))
-    today = await db_user_offers_today(message.from_user.id)
-    if today >= max_day:
-        await message.answer(f"🚫 Лимит {max_day} офферов в сутки исчерпан.")
-        return
+    if text == "/menu":
+        await send(uid, t("menu"), kb=main_menu(is_admin(uid, un))); return
 
-    url = URL_RE.search(message.text).group(0)
-    await message.answer("⏳ Блокирую NFT в эскроу...")
+    if text == "/admin":
+        if not is_admin(uid, un):
+            await send(uid, t("only_admin")); return
+        await send(uid, t("admin_panel"), kb=admin_menu(is_owner(uid, un))); return
+
+    if text == "/help":
+        await send(uid, t("help")); return
+
+    if text == "/status":
+        await handle_status(uid); return
+
+    if text == "/cancel":
+        await handle_cancel(uid); return
+
+    if text == "/bonus":
+        await handle_bonus(uid); return
+
+    st = get_state(uid)
+    if st:
+        await handle_state(uid, un, text, st); return
+
+    if URL_RE.search(text):
+        await handle_nft_url(msg); return
+
+async def handle_bonus(uid):
+    if not flag("bonus"):
+        await send(uid, t("bonus_off")); return
+    u = get_user(uid)
+    now = int(time.time())
+    if now - (u["last_bonus"] or 0) < 86400:
+        h = 24 - (now - u["last_bonus"]) // 3600
+        await send(uid, t("bonus_wait", h=h)); return
+    amt = float(get_setting("bonus_amount", "1"))
+    add_balance(uid, amt)
+    set_last_bonus(uid, now)
+    await send(uid, t("bonus_ok", amt=amt))
+
+async def handle_nft_url(msg):
+    uid = msg["from"]["id"]
+    text = msg["text"]
+
+    if rate_limited(uid):
+        await send(uid, t("too_fast")); return
+
+    ttl = int(get_setting("ttl", str(ESCROW_TTL_SEC)))
+    lim = int(get_setting("max_url_per_day", str(MAX_URL_PER_DAY)))
+    if offers_today(uid) >= lim:
+        await send(uid, t("limit_hit", lim=lim)); return
+
+    url = URL_RE.search(text).group(0)
+    await send(uid, t("blocking"))
     try:
-        offer = await api_create_escrow(message.from_user.id, url, ttl)
+        o = await api_create_escrow(uid, url, ttl)
     except Exception as e:
-        await message.answer(f"❌ Ошибка API: <code>{e}</code>")
-        return
+        await send(uid, t("api_err", e=e)); return
 
-    await db_save_offer({
-        "offer_id": offer["offer_id"],
-        "owner_id": message.from_user.id,
-        "nft_url": url,
-        "claim_url": offer["claim_url"],
-        "expires_at": offer.get("expires_at", int(time.time()) + ttl),
-    })
-    await db_inc_user_offers(message.from_user.id)
+    save_offer({"offer_id": o["offer_id"], "owner_id": uid,
+                "nft_url": url, "claim_url": o["claim_url"],
+                "expires_at": o.get("expires_at", int(time.time()) + ttl)})
+    inc_offers(uid)
+    add_log(uid, "offer_created", o["offer_id"])
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🔗 Открыть claim-ссылку", url=offer["claim_url"])
-    ]])
-    await message.answer(
-        "✅ NFT заблокирован в эскроу.\n\n"
-        f"Claim-ссылка:\n<code>{offer['claim_url']}</code>\n\n"
-        "Перекинь её другу. Как только он пришлёт свой NFT — обмен произойдёт автоматически.\n"
-        "Команды: /status, /cancel",
-        reply_markup=kb,
-    )
+    kb = ikb([[btn(t("open_claim"), url=o["claim_url"])]])
+    await send(uid, t("offer_ok", url=o["claim_url"]), kb=kb)
 
-# ===================== СТАТУС / ОТМЕНА =====================
-@dp.message(Command("status"))
-async def cmd_status(message: Message):
-    if not await check_access(message):
-        return
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM offers WHERE owner_id=? ORDER BY created_at DESC LIMIT 1",
-            (message.from_user.id,),
-        )
-        r = await cur.fetchone()
-    if not r:
-        await message.answer("Нет активных офферов.")
-        return
+async def handle_status(uid):
+    with db() as c:
+        r = c.execute("SELECT * FROM offers WHERE owner_id=? ORDER BY created_at DESC LIMIT 1",
+                      (uid,)).fetchone()
+    if not r: await send(uid, t("no_active")); return
+    r = dict(r)
     try:
         info = await api_get_escrow(r["offer_id"])
-        status = info.get("status", r["status"])
-        await db_update_offer_status(r["offer_id"], status, info.get("counter_nft_url") or "")
+        st = info.get("status", r["status"])
+        update_offer(r["offer_id"], st, info.get("counter_nft_url") or "")
     except Exception:
-        status = r["status"]
+        st = r["status"]
+    await send(uid, f"📄 <code>{r['offer_id']}</code> — <b>{st}</b>")
 
-    lines = [
-        f"📄 Оффер: <code>{r['offer_id']}</code>",
-        f"Статус: <b>{status}</b>",
-        f"Твой NFT: <code>{r['nft_url']}</code>",
-    ]
-    if r["counter_nft_url"]:
-        lines.append(f"Встречный NFT: <code>{r['counter_nft_url']}</code>")
-    if status == "pending":
-        rem = max(0, r["expires_at"] - int(time.time()))
-        lines.append(f"⏳ Осталось: {rem // 60} мин {rem % 60} сек.")
-    await message.answer("\n".join(lines))
-
-@dp.message(Command("cancel"))
-async def cmd_cancel(message: Message):
-    if not await check_access(message):
-        return
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM offers WHERE owner_id=? AND status='pending' "
-            "ORDER BY created_at DESC LIMIT 1",
-            (message.from_user.id,),
-        )
-        r = await cur.fetchone()
-    if not r:
-        await message.answer("Нет активных офферов для отмены.")
-        return
+async def handle_cancel(uid):
+    with db() as c:
+        r = c.execute("SELECT * FROM offers WHERE owner_id=? AND status='pending' "
+                      "ORDER BY created_at DESC LIMIT 1", (uid,)).fetchone()
+    if not r: await send(uid, t("no_cancel")); return
+    r = dict(r)
     try:
         await api_cancel_escrow(r["offer_id"])
-        await db_update_offer_status(r["offer_id"], "cancelled")
+        update_offer(r["offer_id"], "cancelled")
     except Exception as e:
-        await message.answer(f"❌ Ошибка API: <code>{e}</code>")
+        await send(uid, t("api_err", e=e)); return
+    add_log(uid, "offer_cancel", r["offer_id"])
+    await send(uid, t("cancelled"))
+
+# ===================== CALLBACKS =====================
+async def handle_callback(cb):
+    uid = cb["from"]["id"]
+    un  = cb["from"].get("username") or ""
+    data = cb.get("data", "")
+    msg = cb["message"]
+    cid, mid = msg["chat"]["id"], msg["message_id"]
+
+    upsert_user(uid, un, cb["from"].get("first_name") or "")
+    await answer_cb(cb["id"])
+
+    if data == "menu_back":
+        await edit(cid, mid, t("menu"), kb=main_menu(is_admin(uid, un))); return
+
+    if data == "menu_help":
+        await send(uid, t("help")); return
+
+    if data == "menu_new":
+        await send(uid, t("send_nft")); return
+
+    if data == "menu_bonus":
+        await handle_bonus(uid); return
+
+    if data == "menu_my":
+        with db() as c:
+            rows = c.execute("SELECT * FROM offers WHERE owner_id=? ORDER BY created_at DESC LIMIT 10", (uid,)).fetchall()
+        if not rows: await send(uid, t("no_offers")); return
+        txt = "\n".join(f"• <code>{r['offer_id']}</code> — <b>{r['status']}</b>" for r in rows)
+        await send(uid, f"📄 <b>Offers:</b>\n\n{txt}"); return
+
+    if data.startswith("allow:") or data.startswith("deny:"):
+        if not is_admin(uid, un): return
+        action, target = data.split(":"); target = int(target)
+        if action == "allow":
+            set_access(target, "allowed")
+            add_log(uid, "access_allow", str(target))
+            try: await send(target, t("access_allowed"))
+            except Exception: pass
+            await edit(cid, mid, t("allowed_ok", uid=target))
+        else:
+            set_access(target, "denied")
+            await edit(cid, mid, t("denied_ok", uid=target))
         return
-    await message.answer("↩️ Оффер отменён, NFT возвращён.")
 
-# ===================== АДМИН-ПАНЕЛЬ =====================
-@dp.message(Command("admin"))
-async def cmd_admin(message: Message):
-    if not await is_admin(message.from_user.id, message.from_user.username):
-        await message.answer("🚫 Только для администраторов.")
+    # ---- ADM ----
+    if data == "adm_menu":
+        if not is_admin(uid, un): return
+        await edit(cid, mid, t("admin_panel"), kb=admin_menu(is_owner(uid, un))); return
+
+    if data == "adm_flags":
+        if not is_admin(uid, un): return
+        await edit(cid, mid, t("flags_title"), kb=flags_menu()); return
+
+    if data.startswith("adm_flag:"):
+        if not is_admin(uid, un): return
+        name = data.split(":", 1)[1]
+        toggle_flag(name)
+        await edit(cid, mid, t("flags_title"), kb=flags_menu()); return
+
+    if data == "adm_stats":
+        if not is_admin(uid, un): return
+        s = stats()
+        await send(uid, t("stats", **s)); return
+
+    if data == "adm_admins":
+        if not is_admin(uid, un): return
+        txt = "\n".join(f"• <code>{a['user_id']}</code> @{a['username'] or '—'} — <b>{a['role']}</b>" for a in list_admins())
+        await send(uid, t("admins_list", list=txt, owner=OWNER_USERNAME)); return
+
+    if data == "adm_whitelist":
+        if not is_admin(uid, un): return
+        rows = list_allowed()
+        if not rows: await send(uid, t("whitelist_empty")); return
+        txt = "\n".join(f"• <code>{r['user_id']}</code> @{r['username'] or '—'}" for r in rows)
+        await send(uid, t("whitelist", list=txt)); return
+
+    if data == "adm_pending":
+        if not is_admin(uid, un): return
+        rows = list_pending()
+        if not rows: await send(uid, t("no_requests")); return
+        for r in rows:
+            kb = ikb([[btn(t("btn_allow"), f"allow:{r['user_id']}"), btn(t("btn_deny"), f"deny:{r['user_id']}")]])
+            await send(uid, t("new_request", uid=r["user_id"], un=r["username"] or "—", fn=r["first_name"] or "—"), kb=kb)
         return
-    owner = await is_owner(message.from_user.id, message.from_user.username)
-    await message.answer("🛠 <b>Админ-панель</b>", reply_markup=admin_menu_kb(owner))
 
-@dp.callback_query(F.data == "adm_menu")
-async def cb_adm_menu(cq: CallbackQuery):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    owner = await is_owner(cq.from_user.id, cq.from_user.username)
-    await cq.message.edit_text("🛠 <b>Админ-панель</b>", reply_markup=admin_menu_kb(owner))
-    await cq.answer()
+    if data == "adm_blocks":
+        if not is_admin(uid, un): return
+        rows = list_blocked()
+        if not rows: await send(uid, t("blocked_list_empty")); return
+        txt = "\n".join(f"• <code>{r['user_id']}</code> @{r['username'] or '—'}" for r in rows)
+        await send(uid, t("blocked_list", list=txt)); return
 
-@dp.callback_query(F.data == "adm_stats")
-async def cb_adm_stats(cq: CallbackQuery):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    s = await db_stats()
-    await cq.message.answer(
-        "📊 <b>Статистика</b>\n\n"
-        f"👤 Пользователей: <b>{s['users']}</b>\n"
-        f"📦 Всего офферов: <b>{s['offers']}</b>\n"
-        f"✅ Обменов: <b>{s['swapped']}</b>\n"
-        f"⏳ Ожидают: <b>{s['pending']}</b>\n"
-        f"⌛ Истекли: <b>{s['expired']}</b>\n"
-        f"↩️ Отменены: <b>{s['cancelled']}</b>"
-    )
-    await cq.answer()
+    if data == "adm_broadcast":
+        if not is_admin(uid, un): return
+        set_state(uid, "bcast_text")
+        await send(uid, t("broadcast_ask")); return
 
-@dp.callback_query(F.data == "adm_admins")
-async def cb_adm_admins(cq: CallbackQuery):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    admins = await db_list_admins()
-    text = "👥 <b>Администраторы</b>\n\n"
-    for a in admins:
-        text += f"• <code>{a['user_id']}</code> @{a['username'] or '—'} — <b>{a['role']}</b>\n"
-    text += f"\n👑 Владелец: @{OWNER_USERNAME}"
-    await cq.message.answer(text)
-    await cq.answer()
+    if data == "adm_settings":
+        if not is_admin(uid, un): return
+        ttl = get_setting("ttl", str(ESCROW_TTL_SEC))
+        lim = get_setting("max_url_per_day", str(MAX_URL_PER_DAY))
+        kb = ikb([
+            [btn(t("ttl_btn", ttl=ttl), "adm_set_ttl")],
+            [btn(t("limit_btn", lim=lim), "adm_set_limit")],
+            [btn(t("lang_btn", lang=TEXTS[lang()]["lang_uk"]), "adm_lang_menu")],
+            [btn(t("btn_back"), "adm_menu")],
+        ])
+        await edit(cid, mid, t("settings"), kb=kb); return
 
-@dp.callback_query(F.data == "adm_add_admin")
-async def cb_adm_add_admin(cq: CallbackQuery, state: FSMContext):
-    if not await is_owner(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫 Только владелец", show_alert=True); return
-    await state.set_state(AdminSG.add_admin)
-    await cq.message.answer("➕ Пришли <code>user_id</code> или <code>@username</code> нового админа:")
-    await cq.answer()
+    if data == "adm_set_ttl":
+        if not is_admin(uid, un): return
+        set_state(uid, "set_ttl"); await send(uid, t("ttl_ask")); return
 
-@dp.message(AdminSG.add_admin)
-async def msg_add_admin(message: Message, state: FSMContext):
-    if not await is_owner(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    text = message.text.strip()
-    target = None
+    if data == "adm_set_limit":
+        if not is_admin(uid, un): return
+        set_state(uid, "set_limit"); await send(uid, t("limit_ask")); return
+
+    if data == "adm_lang_menu":
+        if not is_admin(uid, un): return
+        kb = ikb([
+            [btn("🇺🇦 Українська", "adm_set_lang:uk")],
+            [btn("🇷🇺 Русский", "adm_set_lang:ru")],
+            [btn("🇬🇧 English", "adm_set_lang:en")],
+            [btn(t("btn_back"), "adm_settings")],
+        ])
+        await edit(cid, mid, t("lang_title"), kb=kb); return
+
+    if data.startswith("adm_set_lang:"):
+        if not is_admin(uid, un): return
+        new_l = data.split(":", 1)[1]
+        if new_l not in TEXTS: return
+        set_setting("lang", new_l)
+        add_log(uid, "lang_changed", new_l)
+        await edit(cid, mid, t("lang_changed", lang=TEXTS[new_l][f"lang_{new_l}"]),
+                   kb=ikb([[btn(t("btn_back"), "adm_settings")]])); return
+
+    if data == "adm_logs":
+        if not is_admin(uid, un): return
+        rows = get_logs(30)
+        if not rows: await send(uid, t("logs_empty")); return
+        txt = "\n".join(
+            f"<code>{datetime.fromtimestamp(r['ts']).strftime('%m-%d %H:%M')}</code> "
+            f"<code>{r['user_id']}</code> {r['action']} {r['details']}" for r in rows)
+        await send(uid, t("logs", list=txt)); return
+
+    if data == "adm_add_admin":
+        if not is_owner(uid, un): return
+        set_state(uid, "add_admin"); await send(uid, t("admin_ask")); return
+
+    if data == "adm_rm_admin":
+        if not is_owner(uid, un): return
+        set_state(uid, "rm_admin"); await send(uid, t("admin_rm_ask")); return
+
+# ===================== FSM HANDLER =====================
+async def resolve_target(text):
+    text = text.strip()
     if text.startswith("@") or not text.lstrip("-").isdigit():
-        u = await db_get_user_by_username(text.lstrip("@"))
-        if u:
-            target = u["user_id"]
-    else:
+        u = get_user_by_username(text); return u["user_id"] if u else None
+    try: return int(text)
+    except ValueError: return None
+
+async def handle_state(uid, un, text, st):
+    s = st["state"]
+
+    if s == "add_admin":
+        clear_state(uid)
+        if not is_owner(uid, un): return
+        t_ = await resolve_target(text)
+        if t_ is None: await send(uid, t("user_not_found")); return
+        if is_owner(t_): await send(uid, t("this_owner")); return
+        if not get_user(t_): upsert_user(t_, "", "")
+        set_role(t_, "admin"); await send(uid, t("admin_added", uid=t_)); return
+
+    if s == "rm_admin":
+        clear_state(uid)
+        if not is_owner(uid, un): return
+        t_ = await resolve_target(text)
+        if t_ is None: await send(uid, t("user_not_found")); return
+        if is_owner(t_): await send(uid, t("owner_cant_remove")); return
+        set_role(t_, "user"); await send(uid, t("admin_removed", uid=t_)); return
+
+    if s == "bcast_text":
+        set_state(uid, "bcast_confirm", text=text)
+        await send(uid, t("broadcast_confirm", text=text)); return
+
+    if s == "bcast_confirm":
+        if text.strip().lower() != "yes":
+            clear_state(uid); await send(uid, t("broadcast_cancel")); return
+        bt = st["data"]["text"]; clear_state(uid)
+        with db() as c:
+            users = c.execute("SELECT user_id FROM users WHERE is_blocked=0").fetchall()
+        sent = failed = 0
+        for (tu,) in users:
+            try: await send(tu, t("broadcast_header", text=bt)); sent += 1
+            except Exception: failed += 1
+            await asyncio.sleep(0.05)
+        await send(uid, t("broadcast_sent", sent=sent, failed=failed)); return
+
+    if s == "set_ttl":
+        clear_state(uid)
+        if not is_admin(uid, un): return
+        try: v = int(text.strip()); assert v >= 60
+        except Exception: await send(uid, t("ttl_bad")); return
+        set_setting("ttl", v); await send(uid, t("ttl_ok", v=v)); return
+
+    if s == "set_limit":
+        clear_state(uid)
+        if not is_admin(uid, un): return
+        try: v = int(text.strip()); assert v >= 1
+        except Exception: await send(uid, t("limit_bad")); return
+        set_setting("max_url_per_day", v); await send(uid, t("limit_ok", v=v)); return
+
+    if s == "announce":
+        clear_state(uid)
+        if not is_admin(uid, un): return
+        if text.strip().lower() == "off":
+            set_setting("announce_text", "")
+            await send(uid, t("announce_off")); return
+        set_setting("announce_text", text)
+        await send(uid, t("announce_set")); return
+
+    clear_state(uid)
+
+# ===================== POLLING =====================
+async def poller():
+    offset = 0
+    while True:
         try:
-            target = int(text)
-        except ValueError:
-            target = None
-    if target is None:
-        await message.answer("❌ Пользователь не найден в БД. Он должен сначала написать /start.")
-        return
-    if await is_owner(target):
-        await message.answer("Это владелец."); await state.clear(); return
-    if not await db_get_user(target):
-        await db_upsert_user(target, "", "")
-    await db_set_role(target, "admin")
-    await state.clear()
-    await message.answer(f"✅ <code>{target}</code> теперь админ.")
+            async with session.get(f"{TG_API}/getUpdates",
+                                   params={"offset": offset, "timeout": 25}) as r:
+                data = await r.json()
+            for u in data.get("result", []):
+                offset = u["update_id"] + 1
+                try:
+                    if "message" in u: await handle_message(u["message"])
+                    elif "callback_query" in u: await handle_callback(u["callback_query"])
+                except Exception as e:
+                    print("handler err:", e)
+        except Exception as e:
+            print("poller err:", e)
+            await asyncio.sleep(3)
 
-@dp.callback_query(F.data == "adm_rm_admin")
-async def cb_adm_rm_admin(cq: CallbackQuery, state: FSMContext):
-    if not await is_owner(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫 Только владелец", show_alert=True); return
-    await state.set_state(AdminSG.remove_admin)
-    await cq.message.answer("➖ Пришли <code>user_id</code> или <code>@username</code> для снятия:")
-    await cq.answer()
+async def main():
+    global session
+    db_init()
+    session = aiohttp.ClientSession()
+    print("Bot started")
+    await poller()
 
-@dp.message(AdminSG.remove_admin)
-async def msg_rm_admin(message: Message, state: FSMContext):
-    if not await is_owner(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    text = message.text.strip()
-    target = None
-    if text.startswith("@") or not text.lstrip("-").isdigit():
-        u = await db_get_user_by_username(text.lstrip("@"))
-        if u:
-            target = u["user_id"]
-    else:
-        try:
-            target = int(text)
-        except ValueError:
-            target = None
-    if target is None:
-        await message.answer("❌ Пользователь не найден в БД.")
-        return
-    if await is_owner(target):
-        await message.answer("Владельца снять нельзя."); await state.clear(); return
-    await db_set_role(target, "user")
-    await state.clear()
-    await message.answer(f"✅ <code>{target}</code> больше не админ.")
-
-@dp.callback_query(F.data == "adm_broadcast")
-async def cb_adm_broadcast(cq: CallbackQuery, state: FSMContext):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    await state.set_state(AdminSG.broadcast_text)
-    await cq.message.answer("📢 Пришли текст рассылки:")
-    await cq.answer()
-
-@dp.message(AdminSG.broadcast_text)
-async def msg_broadcast_text(message: Message, state: FSMContext):
-    if not await is_admin(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    await state.update_data(text=message.text)
-    await state.set_state(AdminSG.broadcast_confirm)
-    await message.answer(
-        f"⚠️ Отправить всем?\n\n{message.text}\n\nНапиши <b>yes</b> для подтверждения."
-    )
-
-@dp.message(AdminSG.broadcast_confirm)
-async def msg_broadcast_confirm(message: Message, state: FSMContext):
-    if message.text.strip().lower() != "yes":
-        await state.clear()
-        await message.answer("Отменено.")
-        return
-    data = await state.get_data()
-    text = data["text"]
-    await state.clear()
-    sent = 0; failed = 0
-    async with aiosqlite.connect(DB_PATH) as db:
-        cur = await db.execute("SELECT user_id FROM users WHERE is_blocked=0")
-        users = await cur.fetchall()
-    for (uid,) in users:
-        try:
-            await bot.send_message(uid, f"📢 <b>Рассылка</b>\n\n{text}")
-            sent += 1
-        except Exception:
-            failed += 1
-        await asyncio.sleep(0.05)
-    await message.answer(f"✅ Отправлено: {sent}, ошибок: {failed}")
-
-@dp.callback_query(F.data == "adm_settings")
-async def cb_adm_settings(cq: CallbackQuery):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    ttl = await db_get_setting("ttl", str(ESCROW_TTL_SEC))
-    lim = await db_get_setting("max_url_per_day", str(MAX_URL_PER_DAY))
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"⏱ TTL: {ttl} сек", callback_data="adm_set_ttl")],
-        [InlineKeyboardButton(text=f"📈 Лимит: {lim}/сутки", callback_data="adm_set_limit")],
-        [InlineKeyboardButton(text="🔙 Назад", callback_data="adm_menu")],
-    ])
-    await cq.message.edit_text("⚙️ <b>Настройки</b>", reply_markup=kb)
-    await cq.answer()
-
-@dp.callback_query(F.data == "adm_set_ttl")
-async def cb_adm_set_ttl(cq: CallbackQuery, state: FSMContext):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    await state.set_state(AdminSG.set_ttl)
-    await cq.message.answer("⏱ Новое значение TTL (сек, >= 60):")
-    await cq.answer()
-
-@dp.message(AdminSG.set_ttl)
-async def msg_set_ttl(message: Message, state: FSMContext):
-    if not await is_admin(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    try:
-        v = int(message.text.strip())
-        if v < 60: raise ValueError
-    except ValueError:
-        await message.answer("❌ Целое >= 60."); return
-    await db_set_setting("ttl", str(v))
-    await state.clear()
-    await message.answer(f"✅ TTL = {v} сек.")
-
-@dp.callback_query(F.data == "adm_set_limit")
-async def cb_adm_set_limit(cq: CallbackQuery, state: FSMContext):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    await state.set_state(AdminSG.set_limit)
-    await cq.message.answer("📈 Новый лимит офферов в сутки (>= 1):")
-    await cq.answer()
-
-@dp.message(AdminSG.set_limit)
-async def msg_set_limit(message: Message, state: FSMContext):
-    if not await is_admin(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    try:
-        v = int(message.text.strip())
-        if v < 1: raise ValueError
-    except ValueError:
-        await message.answer("❌ Целое >= 1."); return
-    await db_set_setting("max_url_per_day", str(v))
-    await state.clear()
-    await message.answer(f"✅ Лимит = {v}/сутки.")
-
-@dp.callback_query(F.data == "adm_blocks")
-async def cb_adm_blocks(cq: CallbackQuery):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚫 Заблокировать", callback_data="adm_block_user")],
-        [InlineKeyboardButton(text="✅ Разблокировать", callback_data="adm_unblock_user")],
-        [InlineKeyboardButton(text="🔙 Назад", callback_data="adm_menu")],
-    ])
-    await cq.message.edit_text("🚫 <b>Блокировки</b>", reply_markup=kb)
-    await cq.answer()
-
-@dp.callback_query(F.data == "adm_block_user")
-async def cb_adm_block_user(cq: CallbackQuery, state: FSMContext):
-    if not await is_admin(cq.from_user.id, cq.from_user.username):
-        await cq.answer("🚫", show_alert=True); return
-    await state.set_state(AdminSG.block_user)
-    await cq.message.answer("🚫 Пришли <code>user_id</code> или <code>@username</code>:")
-    await cq.answer()
-
-@dp.message(AdminSG.block_user)
-async def msg_block_user(message: Message, state: FSMContext):
-    if not await is_admin(message.from_user.id, message.from_user.username):
-        await state.clear(); return
-    text = message.text.strip()
-    target = None
-    if text.startswith("@") or not text.lstrip("-").isdigit():
-        u = await db_get_user_by_username(text.lstrip("@"))
-        target = u["user_id"] if u else None
-    else:
-        try: target = int(text)
-        except ValueError: target = None
-    if target is None:
-        await message.answer("❌ Пользователь не найден в БД."); return
-    if await is_owner(target):
-        await message.answer("Владельца блокировать нельзя
+if __name__ == "__main__":
+    asyncio.run(main())
