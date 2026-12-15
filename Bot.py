@@ -3,6 +3,7 @@
 # Требования: python 3.10+, aiogram 3.13+, aiohttp, aiosqlite
 # Установка: pip install aiogram==3.13.1 aiohttp aiosqlite
 
+import os
 import asyncio
 import re
 import time
@@ -22,17 +23,15 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 
-# ===================== КОНФИГ =====================
-BOT_TOKEN = "ВСТАВЬ_ТОКЕН_БОТА"
-API_BASE  = "https://api.example-nft.local"
-API_KEY   = "ВСТАВЬ_API_KEY"
-
-# Владелец задаётся по username. При первом /start владельца он получит роль owner.
-OWNER_USERNAME  = "sviat787"      # без @
-ESCROW_TTL_SEC  = 900             # 15 мин
-RATE_LIMIT_SEC  = 3
-MAX_URL_PER_DAY = 50
-DB_PATH         = "bot.db"
+# ===================== КОНФИГ (ЗАПОЛНИ ЗДЕСЬ ИЛИ ЧЕРЕЗ ENV) =====================
+BOT_TOKEN       = os.getenv("BOT_TOKEN",       "ВСТАВЬ_СЮДА_ТОКЕН_БОТА")
+API_BASE        = os.getenv("API_BASE",        "ВСТАВЬ_СЮДА_API_BASE")
+API_KEY         = os.getenv("API_KEY",         "ВСТАВЬ_СЮДА_API_KEY")
+OWNER_USERNAME  = os.getenv("OWNER_USERNAME",  "sviat787")
+ESCROW_TTL_SEC  = int(os.getenv("ESCROW_TTL_SEC",  "900"))
+RATE_LIMIT_SEC  = int(os.getenv("RATE_LIMIT_SEC",  "3"))
+MAX_URL_PER_DAY = int(os.getenv("MAX_URL_PER_DAY", "50"))
+DB_PATH         = os.getenv("DB_PATH",         "bot.db")
 
 URL_RE = re.compile(r"https?://\S+")
 
@@ -100,7 +99,8 @@ async def db_get_user_by_username(username: str) -> Optional[dict]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
-            "SELECT * FROM users WHERE LOWER(username)=LOWER(?)", (username.lstrip("@"),)
+            "SELECT * FROM users WHERE LOWER(username)=LOWER(?)",
+            (username.lstrip("@"),),
         )
         row = await cur.fetchone()
         return dict(row) if row else None
@@ -203,7 +203,6 @@ async def get_role(uid: int, username: str | None = None) -> str:
     u = await db_get_user(uid)
     if u and u["role"] == "owner":
         return "owner"
-    # Если username совпадает с OWNER_USERNAME — назначаем owner на лету.
     uname = (username or (u["username"] if u else "") or "").lstrip("@").lower()
     if uname == OWNER_USERNAME.lower():
         if u:
@@ -300,7 +299,6 @@ async def cmd_start(message: Message):
     await db_upsert_user(message.from_user.id,
                          message.from_user.username or "",
                          message.from_user.first_name or "")
-    # Автоназначение владельца по username
     role = await get_role(message.from_user.id, message.from_user.username)
     if role == "owner":
         await db_set_role(message.from_user.id, "owner")
@@ -524,15 +522,12 @@ async def cb_adm_admins(cq: CallbackQuery):
     await cq.message.answer(text)
     await cq.answer()
 
-# ---- Назначение/снятие админов (только владелец) ----
 @dp.callback_query(F.data == "adm_add_admin")
 async def cb_adm_add_admin(cq: CallbackQuery, state: FSMContext):
     if not await is_owner(cq.from_user.id, cq.from_user.username):
         await cq.answer("🚫 Только владелец", show_alert=True); return
     await state.set_state(AdminSG.add_admin)
-    await cq.message.answer(
-        "➕ Пришли <code>user_id</code> или <code>@username</code> нового админа:"
-    )
+    await cq.message.answer("➕ Пришли <code>user_id</code> или <code>@username</code> нового админа:")
     await cq.answer()
 
 @dp.message(AdminSG.add_admin)
@@ -593,7 +588,6 @@ async def msg_rm_admin(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(f"✅ <code>{target}</code> больше не админ.")
 
-# ---- Рассылка ----
 @dp.callback_query(F.data == "adm_broadcast")
 async def cb_adm_broadcast(cq: CallbackQuery, state: FSMContext):
     if not await is_admin(cq.from_user.id, cq.from_user.username):
@@ -634,7 +628,6 @@ async def msg_broadcast_confirm(message: Message, state: FSMContext):
         await asyncio.sleep(0.05)
     await message.answer(f"✅ Отправлено: {sent}, ошибок: {failed}")
 
-# ---- Настройки ----
 @dp.callback_query(F.data == "adm_settings")
 async def cb_adm_settings(cq: CallbackQuery):
     if not await is_admin(cq.from_user.id, cq.from_user.username):
@@ -691,7 +684,6 @@ async def msg_set_limit(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(f"✅ Лимит = {v}/сутки.")
 
-# ---- Блокировки ----
 @dp.callback_query(F.data == "adm_blocks")
 async def cb_adm_blocks(cq: CallbackQuery):
     if not await is_admin(cq.from_user.id, cq.from_user.username):
@@ -726,4 +718,4 @@ async def msg_block_user(message: Message, state: FSMContext):
         except ValueError: target = None
     if target is None:
         await message.answer("❌ Пользователь не найден в БД."); return
-    if await is_owner(target):
+    if await is_owner(target
